@@ -1,0 +1,13 @@
+[package]
+name = "invoice-core"
+version = "0.1.0"
+edition = "2021"
+description = "Shared invoice calculation, numbering, and SVG/PDF rendering library"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = "0.4"
+svg2pdf = "0.13"
+resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
+base64 = "0.22"

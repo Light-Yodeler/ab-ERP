@@ -1316,6 +1316,7 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "hex",
+ "invoice-core",
  "objc2",
  "pbkdf2",
  "rand 0.8.8",
@@ -2294,6 +2295,18 @@ checksum = "3b5cf4372d022092674a83b8febf5865f7a573cc0c5baec5e49c879b6a20978f"
 dependencies = [
  "block-padding",
  "hybrid-array",
+]
+
+[[package]]
+name = "invoice-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "resvg",
+ "serde",
+ "serde_json",
+ "svg2pdf",
 ]
 
 [[package]]

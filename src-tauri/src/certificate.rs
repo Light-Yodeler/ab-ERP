@@ -9,17 +9,6 @@ use svg2pdf::usvg;
 
 const DEFAULT_LOGO_PNG: &[u8] = include_bytes!("../assets/cert_logo_default.png");
 
-const FONT_NUNITO_SANS_CONDENSED: &[u8] =
-    include_bytes!("../../src/assets/fonts/NunitoSansCondensed-Regular.ttf");
-const FONT_SOURCE_SERIF_REGULAR: &[u8] =
-    include_bytes!("../../src/assets/fonts/SourceSerifPro-Regular.ttf");
-const FONT_SOURCE_SERIF_BOLD: &[u8] =
-    include_bytes!("../../src/assets/fonts/SourceSerifPro-Bold.ttf");
-const FONT_LIBRE_BASKERVILLE: &[u8] =
-    include_bytes!("../../src/assets/fonts/LibreBaskerville-Regular.ttf");
-const FONT_ROBOTO_REGULAR: &[u8] =
-    include_bytes!("../../src/assets/fonts/Roboto-Regular.ttf");
-
 const MM_PER_PT: f64 = 25.4 / 72.0;
 const MAX_ASSET_BYTES: u64 = 5 * 1024 * 1024;
 const ALLOWED_LOGO_FILES: &[&str] = &["custom_logo.png", "custom_logo.jpg"];
@@ -589,13 +578,7 @@ pub fn normalize_recipient_name(raw: &str) -> String {
 
 /// Loads all 5 bundled OpenType/TrueType certificate fonts into an isolated fontdb.
 pub fn load_certificate_fontdb() -> usvg::fontdb::Database {
-    let mut db = usvg::fontdb::Database::new();
-    db.load_font_data(FONT_NUNITO_SANS_CONDENSED.to_vec());
-    db.load_font_data(FONT_SOURCE_SERIF_REGULAR.to_vec());
-    db.load_font_data(FONT_SOURCE_SERIF_BOLD.to_vec());
-    db.load_font_data(FONT_LIBRE_BASKERVILLE.to_vec());
-    db.load_font_data(FONT_ROBOTO_REGULAR.to_vec());
-    db
+    invoice_core::renderer::load_bundled_fontdb()
 }
 
 /// Verifies that every required Canva certificate font face resolves inside `fontdb`.

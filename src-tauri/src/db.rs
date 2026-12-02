@@ -2760,57 +2760,9 @@ pub fn delete_program_type(conn: &Connection, id: i64) -> Result<(), String> {
 // Invoices (Room & Restaurant - FEAT-11)
 // ==========================================
 
-fn invoice_type_code(invoice_type: &str) -> &'static str {
-    if invoice_type == "room" {
-        "ABR-RM"
-    } else {
-        "ABR-RST"
-    }
-}
-
-fn legacy_invoice_type_code(invoice_type: &str) -> &'static str {
-    if invoice_type == "room" {
-        "KMR"
-    } else {
-        "RST"
-    }
-}
-
-fn normalize_invoice_type_strict(raw: &str) -> Result<&'static str, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "room" => Ok("room"),
-        "restaurant" | "resto" => Ok("restaurant"),
-        _ => Err("Tipe invoice harus 'room' atau 'restaurant'.".to_string()),
-    }
-}
-
-fn parse_seq_and_year_from_invoice_no(invoice_no: &str, invoice_type: &str) -> Option<(u32, i32)> {
-    let expected_code = invoice_type_code(invoice_type);
-    let legacy_code = legacy_invoice_type_code(invoice_type);
-    let parts: Vec<&str> = invoice_no.trim().split('/').collect();
-    if parts.len() != 5 {
-        return None;
-    }
-    if !parts[0].eq_ignore_ascii_case("INV")
-        || (!parts[1].eq_ignore_ascii_case(expected_code)
-            && !parts[1].eq_ignore_ascii_case(legacy_code))
-    {
-        return None;
-    }
-    let year = parts[3].parse::<i32>().ok()?;
-    let seq = parts[4].parse::<u32>().ok()?;
-    Some((seq, year))
-}
-
-fn format_invoice_no(invoice_type: &str, month: u32, year: i32, seq: u32) -> String {
-    format!(
-        "INV/{}/{}/{}/{:03}",
-        invoice_type_code(invoice_type),
-        crate::invoice::roman_month(month),
-        year,
-        seq
-    )
-}
+use invoice_core::calculator::{
+    format_invoice_no, normalize_invoice_type_strict, parse_seq_and_year_from_invoice_no,
+};
 
 fn compute_next_invoice_sequence(
     conn: &Connection,
