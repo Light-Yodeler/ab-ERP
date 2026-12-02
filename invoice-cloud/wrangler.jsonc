@@ -19,7 +19,7 @@
     {
       "binding": "DB",
       "database_name": "anda-invoice-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "d584f0aa-2e5c-4d47-b934-b4ea02774e56",
       "migrations_dir": "migrations"
     }
   ]
