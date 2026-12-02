@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import authRoutes from "./routes/auth";
+import invoiceRoutes from "./routes/invoices";
 import { AppError, type AppVariables, type Env } from "./types";
 
 const SERVICE_NAME = "anda-invoice-cloud";
@@ -17,6 +18,7 @@ app.get("/api/health", async (c) => {
 });
 
 app.route("/api/auth", authRoutes);
+app.route("/api/invoices", invoiceRoutes);
 
 app.notFound((c) => {
   return c.json({ error: "Endpoint tidak ditemukan." }, 404);
