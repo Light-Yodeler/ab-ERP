@@ -1,0 +1,16 @@
+{
+  "name": "anda-invoice",
+  "version": "0.1.0",
+  "description": "Anda Invoice - Mobile Cloud Invoice App",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0"
+  }
+}

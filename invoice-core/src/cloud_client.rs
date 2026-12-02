@@ -9,6 +9,8 @@ use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 20;
@@ -59,6 +61,7 @@ pub struct InvoiceCloudClient {
     client: Client,
     base_url: String,
     token: Option<String>,
+    last_status: Arc<AtomicU16>,
 }
 
 impl InvoiceCloudClient {
@@ -74,7 +77,18 @@ impl InvoiceCloudClient {
             client,
             base_url: normalized_url,
             token: normalize_token(token),
+            last_status: Arc::new(AtomicU16::new(0)),
         })
+    }
+
+    /// Returns the HTTP status code of the most recent server response, or `None` if no response was received.
+    pub fn last_http_status(&self) -> Option<u16> {
+        let code = self.last_status.load(Ordering::SeqCst);
+        if code == 0 {
+            None
+        } else {
+            Some(code)
+        }
     }
 
     /// Updates or clears the Bearer session token used for authenticated requests.
@@ -377,12 +391,14 @@ impl InvoiceCloudClient {
     }
 
     fn execute(&self, req: RequestBuilder) -> Result<Response, String> {
+        self.last_status.store(0, Ordering::SeqCst);
         let resp = req.send().map_err(translate_transport_error)?;
-        if resp.status().is_success() {
+        let status = resp.status();
+        self.last_status.store(status.as_u16(), Ordering::SeqCst);
+        if status.is_success() {
             return Ok(resp);
         }
 
-        let status = resp.status();
         let body = resp.text().unwrap_or_default();
         if let Ok(parsed) = serde_json::from_str::<ApiErrorBody>(&body) {
             if let Some(msg) = parsed.error.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {

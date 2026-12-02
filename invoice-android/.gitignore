@@ -1,0 +1,19 @@
+# Node
+node_modules/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Android Gradle & APK artifacts
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/**/*.apk
+src-tauri/gen/android/keystore.properties
+
+# Keystores & signing secrets
+*.jks
+*.keystore
+
+# OS
+.DS_Store

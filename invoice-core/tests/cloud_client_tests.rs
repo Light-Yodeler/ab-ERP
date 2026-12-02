@@ -180,6 +180,7 @@ fn test_http_409_error_and_unreachable_network_error() {
         .create_invoice(&payload)
         .expect_err("409 should return Err");
     assert_eq!(err, "Nomor invoice sudah digunakan.");
+    assert_eq!(client.last_http_status(), Some(409));
     handle.join().expect("server thread finished");
 
     // Pick an ephemeral port and immediately drop the listener so connection is refused
