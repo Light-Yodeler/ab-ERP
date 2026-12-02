@@ -1,14 +1,31 @@
+use excel_subset_lib::commands::{
+    auth_login_inner, auth_logout_inner, clear_invoice_cloud_asset_inner,
+    configure_invoice_cloud_inner, create_invoice_inner, get_invoice_cloud_settings_inner,
+    get_invoice_cloud_status_inner, get_invoices_inner, invoice_cloud_change_pin_inner,
+    invoice_cloud_create_user_inner, invoice_cloud_delete_user_inner,
+    invoice_cloud_list_users_inner, migrate_local_invoices_to_cloud_inner,
+    preview_invoice_svg_inner, update_invoice_cloud_settings_inner,
+    upload_invoice_cloud_asset_file_inner, AppState,
+};
 use excel_subset_lib::db;
 use excel_subset_lib::invoice::{
     InvoiceBankAccountInput, InvoiceCatalogItemInput, InvoiceHoldInput, InvoiceInput,
-    InvoiceItemInput,
+    InvoiceItemInput, InvoicePreviewInput,
 };
 use excel_subset_lib::invoice_cloud_sync::{
     build_local_migration_payload, build_local_migration_summary, validate_cloud_image_file,
+    CloudSessionState,
+};
+use invoice_core::models::{
+    CloudSettingsResponse, CreateUserInput, UpdateInvoiceSettingsInput,
 };
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::{mpsc, Mutex};
+use std::thread;
 
 // Minimal valid 1x1 transparent PNG (67 bytes)
 const VALID_1X1_PNG: &[u8] = &[
@@ -270,6 +287,591 @@ fn test_migration_summary_and_payload_isolation() {
     std::fs::write(&txt_path, b"hello plain text").unwrap();
     assert!(validate_cloud_image_file(&txt_path).is_err());
     assert!(validate_cloud_image_file(&sig_path).is_err());
+
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[derive(Debug)]
+struct CapturedRequest {
+    method_and_path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+fn spawn_mock_server(
+    responses: Vec<(&'static str, String)>,
+) -> (String, mpsc::Receiver<CapturedRequest>, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+    let addr = listener.local_addr().expect("local_addr");
+    let (tx, rx) = mpsc::channel();
+
+    let handle = thread::spawn(move || {
+        for (status_line, json_body) in responses {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).expect("read request line");
+
+            let mut headers = Vec::new();
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read header");
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = trimmed.split_once(':') {
+                    let key_lower = k.trim().to_ascii_lowercase();
+                    let val = v.trim().to_string();
+                    if key_lower == "content-length" {
+                        content_length = val.parse().unwrap_or(0);
+                    }
+                    headers.push((key_lower, val));
+                }
+            }
+
+            let mut body_buf = vec![0u8; content_length];
+            if content_length > 0 {
+                reader.read_exact(&mut body_buf).expect("read body");
+            }
+            let body = String::from_utf8_lossy(&body_buf).to_string();
+
+            tx.send(CapturedRequest {
+                method_and_path: request_line.trim().to_string(),
+                headers,
+                body,
+            })
+            .expect("send captured request");
+
+            let reply = format!(
+                "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                status_line,
+                json_body.len(),
+                json_body
+            );
+            stream.write_all(reply.as_bytes()).expect("write response");
+            stream.flush().expect("flush response");
+        }
+    });
+
+    (format!("http://{}", addr), rx, handle)
+}
+
+fn closed_local_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{}", addr)
+}
+
+fn setup_app_state() -> (AppState, PathBuf) {
+    let (conn, root_dir, assets_dir) = setup_isolated_env();
+    let db_path = root_dir.join("test_cloud_sync.sqlite");
+    let archive_dir = root_dir.join("archive");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    let state = AppState {
+        db: Mutex::new(conn),
+        db_path,
+        archive_dir,
+        cert_assets_dir: assets_dir,
+        current_user: Mutex::new(None),
+        cloud_session: Mutex::new(CloudSessionState::default()),
+    };
+    (state, root_dir)
+}
+
+fn sample_invoice_input(bill_to: &str) -> InvoiceInput {
+    InvoiceInput {
+        invoice_no: None,
+        invoice_type: "room".to_string(),
+        bill_to: bill_to.to_string(),
+        bill_to_contact: Some("+62 812-3456-789".to_string()),
+        issue_date: "2026-12-02".to_string(),
+        payment_due: "2026-12-03".to_string(),
+        check_in_date: Some("2026-12-02".to_string()),
+        check_out_date: Some("2026-12-04".to_string()),
+        event_date: None,
+        discount_type: "none".to_string(),
+        discount_value: 0.0,
+        tax_enabled: false,
+        tax_rate: 10.0,
+        down_payment: 0.0,
+        notes: None,
+        signature_mode: Some("digital".to_string()),
+        signer_name: None,
+        signer_title: None,
+        issued_city: None,
+        bank_name: None,
+        bank_account_name: None,
+        bank_account_number: None,
+        items: vec![InvoiceItemInput {
+            description: "Deluxe Bungalow".to_string(),
+            qty: 1.0,
+            duration: Some(2.0),
+            unit_price: 850_000.0,
+        }],
+    }
+}
+
+fn sample_cloud_login_json(token: &str) -> String {
+    format!(
+        r#"{{"token":"{}","user":{{"id":10,"username":"admin","full_name":"Cloud Admin","role":"admin","created_at":"2026-12-01 10:00:00","last_login":"2026-12-02 09:00:00"}}}}"#,
+        token
+    )
+}
+
+fn sample_cloud_settings_json(business_name: &str, logo_data_uri: &str, has_custom_logo: bool) -> String {
+    serde_json::to_string(&CloudSettingsResponse {
+        business_name: business_name.to_string(),
+        business_address: "Jl. Cloud Pantai Kuta".to_string(),
+        contact_number: "+62 819-0000-111".to_string(),
+        bank_name: "Bank Mandiri".to_string(),
+        bank_account_name: "PT Anda Cloud".to_string(),
+        bank_account_number: "111-222-333".to_string(),
+        payment_note: "Transfer Cloud".to_string(),
+        default_tax_rate: 11.0,
+        issued_city: "Kuta Mandalika".to_string(),
+        signer_name: "Cloud Manager".to_string(),
+        signer_title: "General Manager".to_string(),
+        signature_mode: "digital".to_string(),
+        has_custom_logo,
+        has_custom_signature: false,
+        logo_data_uri: logo_data_uri.to_string(),
+        signature_data_uri: None,
+    })
+    .unwrap()
+}
+
+#[test]
+fn test_mode_cloud_offline_refusal_never_writes_local_sqlite() {
+    let (state, root_dir) = setup_app_state();
+    auth_login_inner(&state, "admin", "123456").unwrap();
+
+    let dead_url = closed_local_url();
+    configure_invoice_cloud_inner(&state, true, &dead_url).unwrap();
+
+    // Populate an active in-memory cloud token so create_invoice_inner attempts the HTTP call
+    {
+        let mut sess = state.cloud_session.lock().unwrap();
+        sess.token = Some("valid-in-memory-token".to_string());
+    }
+
+    let err = create_invoice_inner(&state, &sample_invoice_input("Offline Guest"))
+        .expect_err("Mode Cloud must fail on unreachable server");
+    assert!(
+        err.to_lowercase().contains("terhubung") || err.to_lowercase().contains("cloud"),
+        "expected Indonesian cloud network error, got: {}",
+        err
+    );
+
+    let local_count: i64 = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM invoices", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(local_count, 0, "local SQLite invoices must stay at 0 rows");
+
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn test_resilient_desktop_login_parallel_cloud_auth_and_memory_only_token() {
+    let (state, root_dir) = setup_app_state();
+
+    // Case A: Cloud returns 401 -> Desktop login STILL succeeds with cloud_connected == false
+    let (url_401, rx_401, handle_401) = spawn_mock_server(vec![(
+        "401 Unauthorized",
+        r#"{"error":"PIN Cloud salah"}"#.to_string(),
+    )]);
+    {
+        let conn = state.db.lock().unwrap();
+        let mut updates = HashMap::new();
+        updates.insert("invCloudEnabled".to_string(), "1".to_string());
+        updates.insert("invCloudUrl".to_string(), url_401);
+        db::update_settings(&conn, &updates).unwrap();
+    }
+
+    let profile = auth_login_inner(&state, "admin", "123456")
+        .expect("Desktop login must succeed even if Cloud rejects with 401");
+    assert_eq!(profile.username, "admin");
+    let status = get_invoice_cloud_status_inner(&state).unwrap();
+    assert!(status.cloud_enabled);
+    assert!(!status.cloud_connected);
+    assert!(status.cloud_user.is_none());
+    let req = rx_401.recv().unwrap();
+    assert!(req.method_and_path.starts_with("POST /api/auth/login"));
+    handle_401.join().unwrap();
+
+    // Case B: Cloud is completely offline -> Desktop login STILL succeeds with cloud_connected == false
+    let dead_url = closed_local_url();
+    {
+        let conn = state.db.lock().unwrap();
+        let mut updates = HashMap::new();
+        updates.insert("invCloudUrl".to_string(), dead_url);
+        db::update_settings(&conn, &updates).unwrap();
+    }
+    let profile_offline = auth_login_inner(&state, "admin", "123456")
+        .expect("Desktop login must succeed even when Cloud is unreachable");
+    assert_eq!(profile_offline.username, "admin");
+    assert!(!get_invoice_cloud_status_inner(&state).unwrap().cloud_connected);
+
+    // Case C: Cloud returns 200 -> cloud_connected == true AND token NEVER written to SQLite settings
+    let secret_token = "cloud-ephemeral-token-xyz";
+    let (url_200, rx_200, handle_200) =
+        spawn_mock_server(vec![("200 OK", sample_cloud_login_json(secret_token))]);
+    {
+        let conn = state.db.lock().unwrap();
+        let mut updates = HashMap::new();
+        updates.insert("invCloudUrl".to_string(), url_200);
+        db::update_settings(&conn, &updates).unwrap();
+    }
+    auth_login_inner(&state, "admin", "123456").unwrap();
+    let status_ok = get_invoice_cloud_status_inner(&state).unwrap();
+    assert!(status_ok.cloud_connected);
+    assert_eq!(
+        status_ok.cloud_user.as_ref().map(|u| u.username.as_str()),
+        Some("admin")
+    );
+    let _ = rx_200.recv().unwrap();
+    handle_200.join().unwrap();
+
+    {
+        let conn = state.db.lock().unwrap();
+        let all_settings = db::get_settings(&conn).unwrap();
+        for (k, v) in &all_settings {
+            assert!(
+                !v.contains(secret_token),
+                "Cloud token leaked into SQLite settings key {}",
+                k
+            );
+        }
+    }
+
+    // auth_logout clears both local user and in-memory cloud_session
+    auth_logout_inner(&state).unwrap();
+    assert!(state.current_user.lock().unwrap().is_none());
+    assert!(!get_invoice_cloud_status_inner(&state).unwrap().cloud_connected);
+
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn test_decision_2a_cloud_settings_and_asset_isolation() {
+    let (state, root_dir) = setup_app_state();
+
+    // Seed distinct local profile & local cert_assets/logo
+    {
+        let conn = state.db.lock().unwrap();
+        let mut local_updates = HashMap::new();
+        local_updates.insert("businessName".to_string(), "Local Tax Profile".to_string());
+        local_updates.insert("npwpd".to_string(), "NPWPD-LOCAL-999".to_string());
+        local_updates.insert("certLogoFile".to_string(), "custom_logo.png".to_string());
+        db::update_settings(&conn, &local_updates).unwrap();
+    }
+    let local_logo_path = state.cert_assets_dir.join("custom_logo.png");
+    std::fs::write(&local_logo_path, VALID_1X1_PNG).unwrap();
+
+    let updated_settings_resp = sample_cloud_settings_json("Cloud Only Resort", "", false);
+    let uploaded_asset_resp = sample_cloud_settings_json(
+        "Cloud Only Resort",
+        "data:image/png;base64,iVBORw0KGgo=",
+        true,
+    );
+    let cleared_asset_resp = sample_cloud_settings_json("Cloud Only Resort", "", false);
+
+    let (url, rx, handle) = spawn_mock_server(vec![
+        ("200 OK", sample_cloud_login_json("tok-2a")),
+        ("200 OK", updated_settings_resp),
+        ("200 OK", uploaded_asset_resp),
+        ("200 OK", cleared_asset_resp),
+    ]);
+
+    {
+        let conn = state.db.lock().unwrap();
+        let mut cfg = HashMap::new();
+        cfg.insert("invCloudEnabled".to_string(), "1".to_string());
+        cfg.insert("invCloudUrl".to_string(), url);
+        db::update_settings(&conn, &cfg).unwrap();
+    }
+    auth_login_inner(&state, "admin", "123456").unwrap();
+
+    // Update Cloud business profile + invoice settings
+    let cloud_cfg = update_invoice_cloud_settings_inner(
+        &state,
+        &UpdateInvoiceSettingsInput {
+            business_name: "Cloud Only Resort".to_string(),
+            business_address: "Jl. Cloud Pantai Kuta".to_string(),
+            contact_number: "+62 819-0000-111".to_string(),
+            bank_name: "Bank Mandiri".to_string(),
+            bank_account_name: "PT Anda Cloud".to_string(),
+            bank_account_number: "111-222-333".to_string(),
+            payment_note: "Transfer Cloud".to_string(),
+            default_tax_rate: 11.0,
+            issued_city: "Kuta Mandalika".to_string(),
+            signer_name: "Cloud Manager".to_string(),
+            signer_title: "General Manager".to_string(),
+            signature_mode: "digital".to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(cloud_cfg.business_name, "Cloud Only Resort");
+
+    // Local invalid/oversized uploads MUST fail locally with ZERO HTTP requests sent
+    let bad_txt = root_dir.join("bad_logo.png");
+    std::fs::write(&bad_txt, b"not a png").unwrap();
+    assert!(upload_invoice_cloud_asset_file_inner(&state, "logo", &bad_txt).is_err());
+
+    let oversized_png = root_dir.join("oversized.png");
+    let mut big = Vec::with_capacity(600_000);
+    big.extend_from_slice(VALID_1X1_PNG);
+    big.resize(600_000, 0x00);
+    std::fs::write(&oversized_png, &big).unwrap();
+    assert!(upload_invoice_cloud_asset_file_inner(&state, "logo", &oversized_png).is_err());
+
+    // Valid PNG upload succeeds against /api/settings/assets/logo
+    let valid_upload_png = root_dir.join("cloud_upload.png");
+    std::fs::write(&valid_upload_png, VALID_1X1_PNG).unwrap();
+    let after_upload =
+        upload_invoice_cloud_asset_file_inner(&state, "logo", &valid_upload_png).unwrap();
+    assert!(after_upload.has_custom_logo);
+
+    // Clear Cloud logo
+    let after_clear = clear_invoice_cloud_asset_inner(&state, "logo").unwrap();
+    assert!(!after_clear.has_custom_logo);
+
+    handle.join().unwrap();
+
+    // Verify exact HTTP calls (login, PUT /api/settings, PUT /api/settings/assets/logo, DELETE /api/settings/assets/logo)
+    let captured: Vec<CapturedRequest> = rx.try_iter().collect();
+    assert_eq!(captured.len(), 4);
+    assert!(captured[0].method_and_path.starts_with("POST /api/auth/login"));
+    assert!(captured[1].method_and_path.starts_with("PUT /api/settings"));
+    assert!(captured[2]
+        .method_and_path
+        .starts_with("PUT /api/settings/assets/logo"));
+    assert!(captured[3]
+        .method_and_path
+        .starts_with("DELETE /api/settings/assets/logo"));
+
+    // Verify local SQLite settings and local cert_assets/ remained 100% untouched
+    {
+        let conn = state.db.lock().unwrap();
+        let local_settings = db::get_settings(&conn).unwrap();
+        assert_eq!(
+            local_settings.get("businessName").map(String::as_str),
+            Some("Local Tax Profile")
+        );
+        assert_eq!(
+            local_settings.get("npwpd").map(String::as_str),
+            Some("NPWPD-LOCAL-999")
+        );
+        assert_eq!(
+            local_settings.get("certLogoFile").map(String::as_str),
+            Some("custom_logo.png")
+        );
+    }
+    assert_eq!(std::fs::read(&local_logo_path).unwrap(), VALID_1X1_PNG);
+
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn test_auto_401_clears_cloud_session_while_keeping_desktop_login() {
+    let (state, root_dir) = setup_app_state();
+
+    let (url, _rx, handle) = spawn_mock_server(vec![
+        ("200 OK", sample_cloud_login_json("tok-expire")),
+        (
+            "401 Unauthorized",
+            r#"{"error":"Token kedaluwarsa"}"#.to_string(),
+        ),
+    ]);
+    {
+        let conn = state.db.lock().unwrap();
+        let mut cfg = HashMap::new();
+        cfg.insert("invCloudEnabled".to_string(), "1".to_string());
+        cfg.insert("invCloudUrl".to_string(), url);
+        db::update_settings(&conn, &cfg).unwrap();
+    }
+
+    auth_login_inner(&state, "admin", "123456").unwrap();
+    assert!(get_invoice_cloud_status_inner(&state).unwrap().cloud_connected);
+
+    let err = get_invoices_inner(&state, None, None, None, None, Some(1), Some(25))
+        .expect_err("401 should fail get_invoices_inner");
+    assert!(err.contains("kedaluwarsa") || err.contains("401"));
+
+    // Cloud session MUST be cleared immediately, while Desktop current_user remains logged in!
+    let status = get_invoice_cloud_status_inner(&state).unwrap();
+    assert!(!status.cloud_connected);
+    assert!(status.cloud_user.is_none());
+    assert!(
+        state.current_user.lock().unwrap().is_some(),
+        "Desktop local current_user must stay logged in"
+    );
+
+    handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn test_local_mode_fallback_and_one_click_migration() {
+    let (state, root_dir) = setup_app_state();
+    auth_login_inner(&state, "admin", "123456").unwrap();
+
+    // Local Mode (invCloudEnabled == "0"): create_invoice_inner writes to local SQLite
+    let created = create_invoice_inner(&state, &sample_invoice_input("Local Guest")).unwrap();
+    assert!(created.id > 0);
+    assert_eq!(created.bill_to, "Local Guest");
+
+    let local_list = get_invoices_inner(&state, None, None, None, None, Some(1), Some(25)).unwrap();
+    assert_eq!(local_list.total_count, 1);
+
+    // 1-Click Migration logs into cloud_url, sends MigrationPayload, returns MigrationReport, and saves in-memory session
+    let report_json = r#"{"inserted":{"users":2,"settings":1,"assets":0,"catalog_items":0,"bank_accounts":1,"sequences":1,"invoices":1,"holds":0},"skipped":{"users":0,"settings":0,"assets":0,"catalog_items":0,"bank_accounts":0,"sequences":0,"invoices":0,"holds":0},"warnings":[]}"#.to_string();
+    let (url, rx, handle) = spawn_mock_server(vec![
+        ("200 OK", sample_cloud_login_json("tok-migrate-99")),
+        ("200 OK", report_json),
+    ]);
+
+    let report =
+        migrate_local_invoices_to_cloud_inner(&state, &url, "admin", "123456", true, true).unwrap();
+    assert_eq!(report.inserted.invoices, 1);
+    assert_eq!(report.inserted.users, 2);
+
+    let status = get_invoice_cloud_status_inner(&state).unwrap();
+    assert!(status.cloud_connected);
+    assert_eq!(
+        status.cloud_user.as_ref().map(|u| u.username.as_str()),
+        Some("admin")
+    );
+
+    handle.join().unwrap();
+    let reqs: Vec<CapturedRequest> = rx.try_iter().collect();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].method_and_path.starts_with("POST /api/auth/login"));
+    assert!(reqs[1]
+        .method_and_path
+        .starts_with("POST /api/migration/import"));
+    assert!(reqs[1].body.contains("Local Guest"));
+    assert!(reqs[1]
+        .headers
+        .iter()
+        .any(|(k, v)| k == "authorization" && v == "Bearer tok-migrate-99"));
+
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn test_mode_cloud_svg_preview_uses_cached_settings_and_cloud_users_crud() {
+    let (state, root_dir) = setup_app_state();
+
+    // Empty logo_data_uri in CloudSettingsResponse -> build_render_data_with_cloud falls back to default_logo_data_uri()
+    let settings_json = sample_cloud_settings_json("Anda Cloud Villa", "", false);
+    let list_users_json = r#"[{"id":1,"username":"admin","full_name":"Admin","role":"admin","created_at":"2026-12-01","last_login":null}]"#.to_string();
+    let created_user_json = r#"{"id":2,"username":"kasir1","full_name":"Kasir Satu","role":"staff","created_at":"2026-12-02","last_login":null}"#.to_string();
+
+    let (url, rx, handle) = spawn_mock_server(vec![
+        ("200 OK", sample_cloud_login_json("tok-users-svg")),
+        ("200 OK", settings_json),
+        ("200 OK", list_users_json),
+        ("201 Created", created_user_json),
+        ("200 OK", r#"{"ok":true}"#.to_string()),
+        ("200 OK", r#"{"ok":true}"#.to_string()),
+    ]);
+    {
+        let conn = state.db.lock().unwrap();
+        let mut cfg = HashMap::new();
+        cfg.insert("invCloudEnabled".to_string(), "1".to_string());
+        cfg.insert("invCloudUrl".to_string(), url);
+        db::update_settings(&conn, &cfg).unwrap();
+    }
+
+    auth_login_inner(&state, "admin", "123456").unwrap();
+
+    // Fetch & cache CloudSettingsResponse, then render SVG without another HTTP call
+    let fetched = get_invoice_cloud_settings_inner(&state).unwrap();
+    assert_eq!(fetched.business_name, "Anda Cloud Villa");
+
+    let svg = preview_invoice_svg_inner(
+        &state,
+        &InvoicePreviewInput {
+            invoice_no: Some("INV-001/ROOM/XII/2026".to_string()),
+            invoice_type: "room".to_string(),
+            bill_to: "Preview Cloud Guest".to_string(),
+            bill_to_contact: None,
+            issue_date: "2026-12-02".to_string(),
+            payment_due: "2026-12-03".to_string(),
+            check_in_date: Some("2026-12-02".to_string()),
+            check_out_date: Some("2026-12-04".to_string()),
+            event_date: None,
+            discount_type: "none".to_string(),
+            discount_value: 0.0,
+            tax_enabled: false,
+            tax_rate: 10.0,
+            down_payment: 0.0,
+            notes: None,
+            signature_mode: Some("wet".to_string()),
+            signer_name: None,
+            signer_title: None,
+            issued_city: None,
+            status: Some("unpaid".to_string()),
+            bank_name: None,
+            bank_account_name: None,
+            bank_account_number: None,
+            payment_note: None,
+            items: vec![InvoiceItemInput {
+                description: "Garden Suite".to_string(),
+                qty: 1.0,
+                duration: Some(2.0),
+                unit_price: 900_000.0,
+            }],
+        },
+    )
+    .unwrap();
+    assert!(svg.contains("<svg"));
+    assert!(svg.contains("Anda Cloud Villa"));
+    assert!(svg.contains("data:image/png;base64,"));
+
+    // Cloud Users CRUD (1A) — strictly hits Cloud endpoints, local SQLite users untouched
+    let users = invoice_cloud_list_users_inner(&state).unwrap();
+    assert_eq!(users.len(), 1);
+
+    let created = invoice_cloud_create_user_inner(
+        &state,
+        &CreateUserInput {
+            username: "kasir1".to_string(),
+            pin: "5678".to_string(),
+            full_name: "Kasir Satu".to_string(),
+            role: "staff".to_string(),
+        },
+    )
+    .unwrap();
+    assert_eq!(created.username, "kasir1");
+
+    invoice_cloud_change_pin_inner(&state, Some(2), None, "9999").unwrap();
+    invoice_cloud_delete_user_inner(&state, 2).unwrap();
+
+    handle.join().unwrap();
+    let reqs: Vec<CapturedRequest> = rx.try_iter().collect();
+    assert_eq!(reqs.len(), 6);
+    assert!(reqs[1].method_and_path.starts_with("GET /api/settings"));
+    assert!(reqs[2].method_and_path.starts_with("GET /api/auth/users"));
+    assert!(reqs[3].method_and_path.starts_with("POST /api/auth/users"));
+    assert!(reqs[4].method_and_path.starts_with("PUT /api/auth/change-pin"));
+    assert!(reqs[5]
+        .method_and_path
+        .starts_with("DELETE /api/auth/users/2"));
+
+    // Local SQLite users still only has default admin & staff (2 rows)
+    let local_users_count: i64 = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(local_users_count, 2);
 
     let _ = std::fs::remove_dir_all(root_dir);
 }

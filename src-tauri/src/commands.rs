@@ -17,13 +17,23 @@ use crate::invoice::{
     InvoiceCatalogItemRow, InvoiceHoldInput, InvoiceHoldRow, InvoiceInput, InvoicePreviewInput,
     InvoiceRenderData, InvoiceRow, InvoiceSettingsPayload, PaginatedInvoices,
 };
+use crate::invoice_cloud_sync::{
+    build_local_migration_payload, build_local_migration_summary, build_render_data_with_cloud,
+    cloud_url_from_settings, is_cloud_enabled, validate_cloud_image_file, CloudSessionState,
+    InvoiceCloudStatus, LocalMigrationSummary,
+};
 use crate::optimizer::{solve_subset as run_solver, SolverOptions, SolverResult, TransactionItem};
 use crate::tax_report::{
     generate_tax_recap, generate_tourism_report, TaxRecapReport, TourismFormReport,
 };
+use invoice_core::cloud_client::InvoiceCloudClient;
+use invoice_core::models::{
+    CloudHealthResponse, CloudSettingsResponse, CloudUserProfile, CreateUserInput,
+    MigrationReport, UpdateInvoiceSettingsInput,
+};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::State;
 
@@ -33,9 +43,10 @@ pub struct AppState {
     pub archive_dir: PathBuf,
     pub cert_assets_dir: PathBuf,
     pub current_user: Mutex<Option<UserProfile>>,
+    pub cloud_session: Mutex<CloudSessionState>,
 }
 
-fn require_authenticated(state: &State<'_, AppState>) -> Result<UserProfile, String> {
+fn require_authenticated_state(state: &AppState) -> Result<UserProfile, String> {
     state
         .current_user
         .lock()
@@ -44,7 +55,7 @@ fn require_authenticated(state: &State<'_, AppState>) -> Result<UserProfile, Str
         .ok_or_else(|| "Sesi belum masuk: silakan login terlebih dahulu.".to_string())
 }
 
-fn require_admin_id(state: &State<'_, AppState>) -> Result<i64, String> {
+fn require_admin_id_state(state: &AppState) -> Result<i64, String> {
     let user_guard = state.current_user.lock().map_err(|e| e.to_string())?;
     match user_guard.as_ref() {
         Some(u) if u.role == "admin" => Ok(u.id),
@@ -52,8 +63,20 @@ fn require_admin_id(state: &State<'_, AppState>) -> Result<i64, String> {
     }
 }
 
+fn require_admin_state(state: &AppState) -> Result<(), String> {
+    require_admin_id_state(state).map(|_| ())
+}
+
+fn require_authenticated(state: &State<'_, AppState>) -> Result<UserProfile, String> {
+    require_authenticated_state(state)
+}
+
+fn require_admin_id(state: &State<'_, AppState>) -> Result<i64, String> {
+    require_admin_id_state(state)
+}
+
 fn require_admin(state: &State<'_, AppState>) -> Result<(), String> {
-    require_admin_id(state).map(|_| ())
+    require_admin_state(state)
 }
 
 fn sanitize_filename_segment(raw: &str) -> String {
@@ -124,26 +147,74 @@ pub fn export_excel(
 // Authentication Commands
 // ==========================================
 
+fn clear_cloud_session(state: &AppState) {
+    if let Ok(mut guard) = state.cloud_session.lock() {
+        *guard = CloudSessionState::default();
+    }
+}
+
+fn clear_cloud_session_if_unauthorized(state: &AppState, client: &InvoiceCloudClient) {
+    if client.last_http_status() == Some(401) {
+        clear_cloud_session(state);
+    }
+}
+
+pub fn auth_login_inner(
+    state: &AppState,
+    username: &str,
+    pin: &str,
+) -> Result<UserProfile, String> {
+    let (profile, settings) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let profile = auth::authenticate(&conn, username, pin)?;
+        let settings = db::get_settings(&conn)?;
+        (profile, settings)
+    };
+    {
+        let mut current_user = state.current_user.lock().map_err(|e| e.to_string())?;
+        *current_user = Some(profile.clone());
+    }
+    clear_cloud_session(state);
+
+    if is_cloud_enabled(&settings) {
+        let cloud_url = cloud_url_from_settings(&settings);
+        if !cloud_url.is_empty() {
+            if let Ok(mut client) = InvoiceCloudClient::new(cloud_url, None) {
+                if let Ok(resp) = client.login(username.trim(), pin) {
+                    if let Ok(mut guard) = state.cloud_session.lock() {
+                        guard.token = Some(resp.token);
+                        guard.user = Some(resp.user);
+                        guard.cached_settings = None;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(profile)
+}
+
+pub fn auth_logout_inner(state: &AppState) -> Result<(), String> {
+    {
+        let mut current_user = state.current_user.lock().map_err(|e| e.to_string())?;
+        *current_user = None;
+    }
+    clear_cloud_session(state);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn auth_login(
     state: State<'_, AppState>,
     username: String,
     pin: String,
 ) -> Result<UserProfile, String> {
-    let profile = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        auth::authenticate(&conn, &username, &pin)?
-    };
-    let mut current_user = state.current_user.lock().map_err(|e| e.to_string())?;
-    *current_user = Some(profile.clone());
-    Ok(profile)
+    auth_login_inner(&state, &username, &pin)
 }
 
 #[tauri::command]
 pub fn auth_logout(state: State<'_, AppState>) -> Result<(), String> {
-    let mut current_user = state.current_user.lock().map_err(|e| e.to_string())?;
-    *current_user = None;
-    Ok(())
+    auth_logout_inner(&state)
 }
 
 #[tauri::command]
@@ -1037,23 +1108,751 @@ pub fn delete_program_type(state: State<'_, AppState>, id: i64) -> Result<(), St
 }
 
 // ==========================================
-// Invoices Commands (Room & Restaurant - FEAT-11)
+// Invoices & Cloud Sync Commands (FEAT-11)
 // ==========================================
 
-fn build_invoice_render_data(
-    state: &State<'_, AppState>,
+fn load_cloud_mode(state: &AppState) -> Result<(bool, String), String> {
+    let settings = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::get_settings(&conn)?
+    };
+    Ok((
+        is_cloud_enabled(&settings),
+        cloud_url_from_settings(&settings),
+    ))
+}
+
+fn run_cloud_authed<T, F>(state: &AppState, op: F) -> Result<T, String>
+where
+    F: FnOnce(&InvoiceCloudClient) -> Result<T, String>,
+{
+    let (enabled, cloud_url) = load_cloud_mode(state)?;
+    if !enabled {
+        return Err("Mode Cloud Invoice sedang tidak aktif.".to_string());
+    }
+    if cloud_url.is_empty() {
+        return Err("URL server Cloud belum dikonfigurasi.".to_string());
+    }
+    let token = state
+        .cloud_session
+        .lock()
+        .map_err(|e| e.to_string())?
+        .token
+        .clone();
+    if token.is_none() {
+        return Err("Sesi Cloud belum masuk. Silakan login Cloud terlebih dahulu.".to_string());
+    }
+    let client = InvoiceCloudClient::new(cloud_url, token)?;
+    match op(&client) {
+        Ok(val) => Ok(val),
+        Err(err) => {
+            clear_cloud_session_if_unauthorized(state, &client);
+            Err(err)
+        }
+    }
+}
+
+fn cache_cloud_settings(state: &AppState, settings: &CloudSettingsResponse) {
+    if let Ok(mut guard) = state.cloud_session.lock() {
+        guard.cached_settings = Some(settings.clone());
+    }
+}
+
+fn fetch_and_cache_cloud_settings(state: &AppState) -> Result<CloudSettingsResponse, String> {
+    let settings = run_cloud_authed(state, |client| client.get_settings())?;
+    cache_cloud_settings(state, &settings);
+    Ok(settings)
+}
+
+fn ensure_cloud_settings(state: &AppState) -> Result<CloudSettingsResponse, String> {
+    {
+        let guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
+        if guard.token.is_some() {
+            if let Some(cached) = &guard.cached_settings {
+                return Ok(cached.clone());
+            }
+        }
+    }
+    fetch_and_cache_cloud_settings(state)
+}
+
+fn cloud_settings_to_invoice_payload(cfg: &CloudSettingsResponse) -> InvoiceSettingsPayload {
+    let mut payload = cfg.into_invoice_settings_payload();
+    if payload.logo_data_uri.trim().is_empty() {
+        payload.logo_data_uri = invoice::default_logo_data_uri();
+    }
+    payload
+}
+
+fn validate_asset_kind(kind: &str) -> Result<&'static str, String> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "logo" => Ok("logo"),
+        "signature" => Ok("signature"),
+        _ => Err("Jenis aset harus 'logo' atau 'signature'.".to_string()),
+    }
+}
+
+fn build_invoice_render_data_inner(
+    state: &AppState,
     payload: &InvoicePreviewInput,
 ) -> Result<InvoiceRenderData, String> {
     let settings = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         db::get_settings(&conn)?
     };
-    Ok(InvoiceRenderData::from_preview_input(
-        payload,
+    if is_cloud_enabled(&settings) {
+        let cloud_settings = ensure_cloud_settings(state)?;
+        Ok(build_render_data_with_cloud(payload, &cloud_settings))
+    } else {
+        Ok(InvoiceRenderData::from_preview_input(
+            payload,
+            &state.cert_assets_dir,
+            &settings,
+        ))
+    }
+}
+
+pub fn get_invoices_inner(
+    state: &AppState,
+    invoice_type: Option<&str>,
+    status: Option<&str>,
+    year: Option<&str>,
+    search: Option<&str>,
+    page: Option<usize>,
+    page_size: Option<usize>,
+) -> Result<PaginatedInvoices, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    let page_num = page.unwrap_or(1);
+    let page_sz = page_size.unwrap_or(25);
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| {
+            client.get_invoices(invoice_type, status, year, search, page_num, page_sz)
+        });
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_paginated_invoices(&conn, invoice_type, status, year, search, page_num, page_sz)
+}
+
+pub fn get_invoice_detail_inner(state: &AppState, id: i64) -> Result<InvoiceRow, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.get_invoice_detail(id));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_by_id(&conn, id)
+}
+
+pub fn get_invoice_years_inner(state: &AppState) -> Result<Vec<String>, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.get_invoice_years());
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_years(&conn)
+}
+
+pub fn get_next_invoice_no_inner(
+    state: &AppState,
+    invoice_type: &str,
+    year: Option<i32>,
+    month: Option<u32>,
+) -> Result<String, String> {
+    require_authenticated_state(state)?;
+    let now = chrono::Local::now().date_naive();
+    let target_year = year.unwrap_or_else(|| chrono::Datelike::year(&now));
+    let target_month = month.unwrap_or_else(|| chrono::Datelike::month(&now));
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| {
+            client.get_next_invoice_no(invoice_type, target_year, target_month)
+        });
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_next_invoice_number(&conn, invoice_type, target_year, target_month)
+}
+
+pub fn create_invoice_inner(
+    state: &AppState,
+    payload: &InvoiceInput,
+) -> Result<InvoiceRow, String> {
+    let caller = require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.create_invoice(payload));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::create_invoice(&conn, payload, Some(&caller.username))
+}
+
+pub fn update_invoice_inner(
+    state: &AppState,
+    id: i64,
+    payload: &InvoiceInput,
+) -> Result<InvoiceRow, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.update_invoice(id, payload));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::update_invoice(&conn, id, payload)
+}
+
+pub fn set_invoice_status_inner(
+    state: &AppState,
+    id: i64,
+    status: &str,
+) -> Result<InvoiceRow, String> {
+    require_admin_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.set_invoice_status(id, status));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::set_invoice_status(&conn, id, status)
+}
+
+pub fn delete_invoice_inner(state: &AppState, id: i64) -> Result<(), String> {
+    require_admin_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.delete_invoice(id));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice(&conn, id)
+}
+
+pub fn preview_invoice_svg_inner(
+    state: &AppState,
+    payload: &InvoicePreviewInput,
+) -> Result<String, String> {
+    require_authenticated_state(state)?;
+    let data = build_invoice_render_data_inner(state, payload)?;
+    Ok(invoice::render_invoice_svg(&data))
+}
+
+pub fn get_invoice_settings_inner(state: &AppState) -> Result<InvoiceSettingsPayload, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        let cfg = fetch_and_cache_cloud_settings(state)?;
+        return Ok(cloud_settings_to_invoice_payload(&cfg));
+    }
+    let settings = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::get_settings(&conn)?
+    };
+    Ok(invoice::build_invoice_settings_payload(
         &state.cert_assets_dir,
         &settings,
     ))
 }
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_invoice_settings_inner(
+    state: &AppState,
+    bank_name: &str,
+    bank_account_name: &str,
+    bank_account_number: &str,
+    payment_note: &str,
+    default_tax_rate: f64,
+    issued_city: &str,
+    signer_name: &str,
+    signer_title: &str,
+    signature_mode: &str,
+) -> Result<InvoiceSettingsPayload, String> {
+    require_admin_state(state)?;
+    let clean_bank = bank_name.trim();
+    let clean_an = bank_account_name.trim();
+    let clean_rek = bank_account_number.trim();
+    let clean_signer = signer_name.trim();
+    let clean_title = signer_title.trim();
+    if clean_bank.is_empty() || clean_an.is_empty() || clean_rek.is_empty() {
+        return Err("Nama bank, A/N, dan nomor rekening tidak boleh kosong.".to_string());
+    }
+    if clean_signer.is_empty() || clean_title.is_empty() {
+        return Err("Nama penandatangan dan jabatan tidak boleh kosong.".to_string());
+    }
+    if !default_tax_rate.is_finite() || !(0.0..=100.0).contains(&default_tax_rate) {
+        return Err("Tarif pajak bawaan harus antara 0% dan 100%.".to_string());
+    }
+    let clean_mode = invoice::normalize_signature_mode(
+        Some(signature_mode),
+        invoice::DEFAULT_SIGNATURE_MODE,
+    )?;
+
+    let clean_note = if payment_note.trim().is_empty() {
+        invoice::DEFAULT_PAYMENT_NOTE.to_string()
+    } else {
+        payment_note.trim().to_string()
+    };
+    let clean_city = if issued_city.trim().is_empty() {
+        invoice::DEFAULT_ISSUED_CITY.to_string()
+    } else {
+        issued_city.trim().to_string()
+    };
+
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        let existing = ensure_cloud_settings(state)?;
+        let input = UpdateInvoiceSettingsInput {
+            business_name: existing.business_name,
+            business_address: existing.business_address,
+            contact_number: existing.contact_number,
+            bank_name: clean_bank.to_string(),
+            bank_account_name: clean_an.to_string(),
+            bank_account_number: clean_rek.to_string(),
+            payment_note: clean_note,
+            default_tax_rate,
+            issued_city: clean_city,
+            signer_name: clean_signer.to_string(),
+            signer_title: clean_title.to_string(),
+            signature_mode: clean_mode,
+        };
+        let updated = update_invoice_cloud_settings_inner(state, &input)?;
+        return Ok(cloud_settings_to_invoice_payload(&updated));
+    }
+
+    let mut updates = HashMap::new();
+    updates.insert("invBankName".to_string(), clean_bank.to_string());
+    updates.insert("invBankAccountName".to_string(), clean_an.to_string());
+    updates.insert("invBankAccountNumber".to_string(), clean_rek.to_string());
+    updates.insert("invPaymentNote".to_string(), clean_note);
+    updates.insert(
+        "invDefaultTaxRate".to_string(),
+        format!("{}", default_tax_rate),
+    );
+    updates.insert("invIssuedCity".to_string(), clean_city);
+    updates.insert("invSignerName".to_string(), clean_signer.to_string());
+    updates.insert("invSignerTitle".to_string(), clean_title.to_string());
+    updates.insert("invSignatureMode".to_string(), clean_mode);
+
+    let settings = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::update_settings(&conn, &updates)?;
+        let _ =
+            db::upsert_default_invoice_bank_from_settings(&conn, clean_bank, clean_an, clean_rek);
+        db::get_settings(&conn)?
+    };
+    Ok(invoice::build_invoice_settings_payload(
+        &state.cert_assets_dir,
+        &settings,
+    ))
+}
+
+pub fn get_invoice_holds_inner(state: &AppState) -> Result<Vec<InvoiceHoldRow>, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.get_holds());
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_holds(&conn)
+}
+
+pub fn save_invoice_hold_inner(
+    state: &AppState,
+    payload: &InvoiceHoldInput,
+) -> Result<InvoiceHoldRow, String> {
+    let caller = require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.save_hold(payload));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::save_invoice_hold(&conn, payload, Some(&caller.username))
+}
+
+pub fn delete_invoice_hold_inner(state: &AppState, id: i64) -> Result<(), String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.delete_hold(id));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice_hold(&conn, id)
+}
+
+pub fn get_invoice_catalog_items_inner(
+    state: &AppState,
+    item_type: Option<&str>,
+) -> Result<Vec<InvoiceCatalogItemRow>, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.get_catalog(item_type));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_catalog_items(&conn, item_type)
+}
+
+pub fn save_invoice_catalog_item_inner(
+    state: &AppState,
+    payload: &InvoiceCatalogItemInput,
+) -> Result<InvoiceCatalogItemRow, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.save_catalog_item(payload));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::save_invoice_catalog_item(&conn, payload)
+}
+
+pub fn delete_invoice_catalog_item_inner(state: &AppState, id: i64) -> Result<(), String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.delete_catalog_item(id));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice_catalog_item(&conn, id)
+}
+
+pub fn get_invoice_bank_accounts_inner(
+    state: &AppState,
+) -> Result<Vec<InvoiceBankAccountRow>, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.get_banks());
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_bank_accounts(&conn)
+}
+
+pub fn save_invoice_bank_account_inner(
+    state: &AppState,
+    payload: &InvoiceBankAccountInput,
+) -> Result<InvoiceBankAccountRow, String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.save_bank(payload));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::save_invoice_bank_account(&conn, payload)
+}
+
+pub fn delete_invoice_bank_account_inner(state: &AppState, id: i64) -> Result<(), String> {
+    require_authenticated_state(state)?;
+    let (cloud_enabled, _) = load_cloud_mode(state)?;
+    if cloud_enabled {
+        return run_cloud_authed(state, |client| client.delete_bank(id));
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice_bank_account(&conn, id)
+}
+
+// ==========================================
+// Invoice Cloud Sync, Migration, Settings & Users Helpers
+// ==========================================
+
+pub fn get_invoice_cloud_status_inner(state: &AppState) -> Result<InvoiceCloudStatus, String> {
+    let (cloud_enabled, cloud_url) = load_cloud_mode(state)?;
+    let sess = state.cloud_session.lock().map_err(|e| e.to_string())?;
+    let cloud_connected = sess
+        .token
+        .as_ref()
+        .is_some_and(|t| !t.trim().is_empty())
+        && sess.user.is_some();
+    let cloud_user = if cloud_connected {
+        sess.user.clone()
+    } else {
+        None
+    };
+    Ok(InvoiceCloudStatus {
+        cloud_enabled,
+        cloud_url,
+        cloud_connected,
+        cloud_user,
+    })
+}
+
+pub fn configure_invoice_cloud_inner(
+    state: &AppState,
+    cloud_enabled: bool,
+    cloud_url: &str,
+) -> Result<InvoiceCloudStatus, String> {
+    require_admin_state(state)?;
+    let clean_url = if cloud_enabled || !cloud_url.trim().is_empty() {
+        InvoiceCloudClient::new(cloud_url, None)?
+            .base_url()
+            .to_string()
+    } else {
+        String::new()
+    };
+
+    let prev_url = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let current = db::get_settings(&conn)?;
+        let prev_url = cloud_url_from_settings(&current);
+        let mut updates = HashMap::new();
+        updates.insert(
+            "invCloudEnabled".to_string(),
+            if cloud_enabled { "1" } else { "0" }.to_string(),
+        );
+        updates.insert("invCloudUrl".to_string(), clean_url.clone());
+        db::update_settings(&conn, &updates)?;
+        prev_url
+    };
+
+    if !cloud_enabled || prev_url != clean_url {
+        clear_cloud_session(state);
+    }
+
+    get_invoice_cloud_status_inner(state)
+}
+
+pub fn test_invoice_cloud_connection_inner(
+    state: &AppState,
+    cloud_url: &str,
+) -> Result<CloudHealthResponse, String> {
+    require_admin_state(state)?;
+    let client = InvoiceCloudClient::new(cloud_url, None)?;
+    client.health()
+}
+
+pub fn invoice_cloud_login_inner(
+    state: &AppState,
+    username: &str,
+    pin: &str,
+) -> Result<InvoiceCloudStatus, String> {
+    require_authenticated_state(state)?;
+    let clean_user = username.trim();
+    if clean_user.is_empty() || pin.is_empty() {
+        return Err("Username dan PIN Cloud wajib diisi.".to_string());
+    }
+    let (_, cloud_url) = load_cloud_mode(state)?;
+    if cloud_url.is_empty() {
+        return Err("URL server Cloud belum dikonfigurasi.".to_string());
+    }
+    let mut client = InvoiceCloudClient::new(cloud_url, None)?;
+    let resp = match client.login(clean_user, pin) {
+        Ok(r) => r,
+        Err(err) => {
+            clear_cloud_session_if_unauthorized(state, &client);
+            return Err(err);
+        }
+    };
+    {
+        let mut guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
+        guard.token = Some(resp.token);
+        guard.user = Some(resp.user);
+        guard.cached_settings = None;
+    }
+    get_invoice_cloud_status_inner(state)
+}
+
+pub fn invoice_cloud_logout_inner(state: &AppState) -> Result<InvoiceCloudStatus, String> {
+    require_authenticated_state(state)?;
+    clear_cloud_session(state);
+    get_invoice_cloud_status_inner(state)
+}
+
+pub fn get_local_invoice_migration_summary_inner(
+    state: &AppState,
+) -> Result<LocalMigrationSummary, String> {
+    require_admin_state(state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    build_local_migration_summary(&conn, &state.cert_assets_dir)
+}
+
+pub fn migrate_local_invoices_to_cloud_inner(
+    state: &AppState,
+    cloud_url: &str,
+    username: &str,
+    pin: &str,
+    overwrite_settings: bool,
+    overwrite_assets: bool,
+) -> Result<MigrationReport, String> {
+    require_admin_state(state)?;
+    let mut client = InvoiceCloudClient::new(cloud_url, None)?;
+    let clean_user = username.trim();
+
+    let fresh_login = if !clean_user.is_empty() && !pin.is_empty() {
+        match client.login(clean_user, pin) {
+            Ok(r) => Some(r),
+            Err(err) => {
+                clear_cloud_session_if_unauthorized(state, &client);
+                return Err(err);
+            }
+        }
+    } else {
+        let existing_token = state
+            .cloud_session
+            .lock()
+            .map_err(|e| e.to_string())?
+            .token
+            .clone();
+        match existing_token {
+            Some(tok) => {
+                client.set_token(Some(tok));
+                None
+            }
+            None => {
+                return Err("Username dan PIN Cloud wajib diisi untuk migrasi.".to_string());
+            }
+        }
+    };
+
+    let (payload, local_warnings) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        build_local_migration_payload(
+            &conn,
+            &state.cert_assets_dir,
+            overwrite_settings,
+            overwrite_assets,
+        )?
+    };
+
+    let mut report = match client.import_migration(&payload) {
+        Ok(r) => r,
+        Err(err) => {
+            clear_cloud_session_if_unauthorized(state, &client);
+            return Err(err);
+        }
+    };
+
+    if !local_warnings.is_empty() {
+        let mut combined = local_warnings;
+        combined.extend(report.warnings);
+        report.warnings = combined;
+    }
+
+    if let Some(resp) = fresh_login {
+        let mut guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
+        guard.token = Some(resp.token);
+        guard.user = Some(resp.user);
+        guard.cached_settings = None;
+    }
+
+    Ok(report)
+}
+
+pub fn get_invoice_cloud_settings_inner(
+    state: &AppState,
+) -> Result<CloudSettingsResponse, String> {
+    require_authenticated_state(state)?;
+    fetch_and_cache_cloud_settings(state)
+}
+
+pub fn update_invoice_cloud_settings_inner(
+    state: &AppState,
+    payload: &UpdateInvoiceSettingsInput,
+) -> Result<CloudSettingsResponse, String> {
+    require_admin_state(state)?;
+    let clean_business = payload.business_name.trim();
+    if clean_business.is_empty() {
+        return Err("Nama usaha Cloud tidak boleh kosong.".to_string());
+    }
+    let clean_bank = payload.bank_name.trim();
+    let clean_an = payload.bank_account_name.trim();
+    let clean_rek = payload.bank_account_number.trim();
+    let clean_signer = payload.signer_name.trim();
+    let clean_title = payload.signer_title.trim();
+    if clean_bank.is_empty() || clean_an.is_empty() || clean_rek.is_empty() {
+        return Err("Nama bank, A/N, dan nomor rekening tidak boleh kosong.".to_string());
+    }
+    if clean_signer.is_empty() || clean_title.is_empty() {
+        return Err("Nama penandatangan dan jabatan tidak boleh kosong.".to_string());
+    }
+    if !payload.default_tax_rate.is_finite() || !(0.0..=100.0).contains(&payload.default_tax_rate) {
+        return Err("Tarif pajak bawaan harus antara 0% dan 100%.".to_string());
+    }
+    let clean_mode = invoice::normalize_signature_mode(
+        Some(&payload.signature_mode),
+        invoice::DEFAULT_SIGNATURE_MODE,
+    )?;
+    let normalized = UpdateInvoiceSettingsInput {
+        business_name: clean_business.to_string(),
+        business_address: payload.business_address.trim().to_string(),
+        contact_number: payload.contact_number.trim().to_string(),
+        bank_name: clean_bank.to_string(),
+        bank_account_name: clean_an.to_string(),
+        bank_account_number: clean_rek.to_string(),
+        payment_note: if payload.payment_note.trim().is_empty() {
+            invoice::DEFAULT_PAYMENT_NOTE.to_string()
+        } else {
+            payload.payment_note.trim().to_string()
+        },
+        default_tax_rate: payload.default_tax_rate,
+        issued_city: if payload.issued_city.trim().is_empty() {
+            invoice::DEFAULT_ISSUED_CITY.to_string()
+        } else {
+            payload.issued_city.trim().to_string()
+        },
+        signer_name: clean_signer.to_string(),
+        signer_title: clean_title.to_string(),
+        signature_mode: clean_mode,
+    };
+
+    let updated = run_cloud_authed(state, |client| client.update_settings(&normalized))?;
+    cache_cloud_settings(state, &updated);
+    Ok(updated)
+}
+
+pub fn upload_invoice_cloud_asset_file_inner(
+    state: &AppState,
+    kind: &str,
+    path: &Path,
+) -> Result<CloudSettingsResponse, String> {
+    require_admin_state(state)?;
+    let clean_kind = validate_asset_kind(kind)?;
+    let (mime_type, data_b64) = validate_cloud_image_file(path)?;
+    let updated =
+        run_cloud_authed(state, |client| client.upload_asset(clean_kind, mime_type, &data_b64))?;
+    cache_cloud_settings(state, &updated);
+    Ok(updated)
+}
+
+pub fn clear_invoice_cloud_asset_inner(
+    state: &AppState,
+    kind: &str,
+) -> Result<CloudSettingsResponse, String> {
+    require_admin_state(state)?;
+    let clean_kind = validate_asset_kind(kind)?;
+    let updated = run_cloud_authed(state, |client| client.delete_asset(clean_kind))?;
+    cache_cloud_settings(state, &updated);
+    Ok(updated)
+}
+
+pub fn invoice_cloud_list_users_inner(state: &AppState) -> Result<Vec<CloudUserProfile>, String> {
+    require_admin_state(state)?;
+    run_cloud_authed(state, |client| client.list_users())
+}
+
+pub fn invoice_cloud_create_user_inner(
+    state: &AppState,
+    payload: &CreateUserInput,
+) -> Result<CloudUserProfile, String> {
+    require_admin_state(state)?;
+    run_cloud_authed(state, |client| client.create_user(payload))
+}
+
+pub fn invoice_cloud_delete_user_inner(state: &AppState, id: i64) -> Result<(), String> {
+    require_admin_state(state)?;
+    run_cloud_authed(state, |client| client.delete_user(id))
+}
+
+pub fn invoice_cloud_change_pin_inner(
+    state: &AppState,
+    target_user_id: Option<i64>,
+    current_pin: Option<&str>,
+    new_pin: &str,
+) -> Result<(), String> {
+    require_authenticated_state(state)?;
+    run_cloud_authed(state, |client| {
+        client.change_pin(target_user_id, current_pin, new_pin)
+    })
+}
+
+// ==========================================
+// Tauri IPC Wrappers (Invoices + Cloud)
+// ==========================================
 
 #[tauri::command]
 pub fn get_invoices(
@@ -1065,31 +1864,25 @@ pub fn get_invoices(
     page: Option<usize>,
     page_size: Option<usize>,
 ) -> Result<PaginatedInvoices, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_paginated_invoices(
-        &conn,
+    get_invoices_inner(
+        &state,
         invoice_type.as_deref(),
         status.as_deref(),
         year.as_deref(),
         search.as_deref(),
-        page.unwrap_or(1),
-        page_size.unwrap_or(25),
+        page,
+        page_size,
     )
 }
 
 #[tauri::command]
 pub fn get_invoice_detail(state: State<'_, AppState>, id: i64) -> Result<InvoiceRow, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_invoice_by_id(&conn, id)
+    get_invoice_detail_inner(&state, id)
 }
 
 #[tauri::command]
 pub fn get_invoice_years(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_invoice_years(&conn)
+    get_invoice_years_inner(&state)
 }
 
 #[tauri::command]
@@ -1099,12 +1892,7 @@ pub fn get_next_invoice_no(
     year: Option<i32>,
     month: Option<u32>,
 ) -> Result<String, String> {
-    require_authenticated(&state)?;
-    let now = chrono::Local::now().date_naive();
-    let target_year = year.unwrap_or_else(|| chrono::Datelike::year(&now));
-    let target_month = month.unwrap_or_else(|| chrono::Datelike::month(&now));
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_next_invoice_number(&conn, &invoice_type, target_year, target_month)
+    get_next_invoice_no_inner(&state, &invoice_type, year, month)
 }
 
 #[tauri::command]
@@ -1112,9 +1900,7 @@ pub fn create_invoice(
     state: State<'_, AppState>,
     payload: InvoiceInput,
 ) -> Result<InvoiceRow, String> {
-    let caller = require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::create_invoice(&conn, &payload, Some(&caller.username))
+    create_invoice_inner(&state, &payload)
 }
 
 #[tauri::command]
@@ -1123,9 +1909,7 @@ pub fn update_invoice(
     id: i64,
     payload: InvoiceInput,
 ) -> Result<InvoiceRow, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::update_invoice(&conn, id, &payload)
+    update_invoice_inner(&state, id, &payload)
 }
 
 #[tauri::command]
@@ -1134,16 +1918,12 @@ pub fn set_invoice_status(
     id: i64,
     status: String,
 ) -> Result<InvoiceRow, String> {
-    require_admin(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::set_invoice_status(&conn, id, &status)
+    set_invoice_status_inner(&state, id, &status)
 }
 
 #[tauri::command]
 pub fn delete_invoice(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    require_admin(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::delete_invoice(&conn, id)
+    delete_invoice_inner(&state, id)
 }
 
 #[tauri::command]
@@ -1151,9 +1931,7 @@ pub fn preview_invoice_svg(
     state: State<'_, AppState>,
     payload: InvoicePreviewInput,
 ) -> Result<String, String> {
-    require_authenticated(&state)?;
-    let data = build_invoice_render_data(&state, &payload)?;
-    Ok(invoice::render_invoice_svg(&data))
+    preview_invoice_svg_inner(&state, &payload)
 }
 
 #[tauri::command]
@@ -1162,7 +1940,7 @@ pub fn export_invoice_pdf(
     payload: InvoicePreviewInput,
 ) -> Result<String, String> {
     require_authenticated(&state)?;
-    let data = build_invoice_render_data(&state, &payload)?;
+    let data = build_invoice_render_data_inner(&state, &payload)?;
     let default_name = format!(
         "Invoice_{}_{}.pdf",
         sanitize_filename_segment(&data.invoice_no),
@@ -1191,18 +1969,11 @@ pub fn print_invoice(window: tauri::WebviewWindow, title: Option<String>) -> Res
 
 #[tauri::command]
 pub fn get_invoice_settings(state: State<'_, AppState>) -> Result<InvoiceSettingsPayload, String> {
-    require_authenticated(&state)?;
-    let settings = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        db::get_settings(&conn)?
-    };
-    Ok(invoice::build_invoice_settings_payload(
-        &state.cert_assets_dir,
-        &settings,
-    ))
+    get_invoice_settings_inner(&state)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn update_invoice_settings(
     state: State<'_, AppState>,
     bank_name: String,
@@ -1215,65 +1986,23 @@ pub fn update_invoice_settings(
     signer_title: String,
     signature_mode: String,
 ) -> Result<InvoiceSettingsPayload, String> {
-    require_admin(&state)?;
-    let clean_bank = bank_name.trim();
-    let clean_an = bank_account_name.trim();
-    let clean_rek = bank_account_number.trim();
-    let clean_signer = signer_name.trim();
-    let clean_title = signer_title.trim();
-    if clean_bank.is_empty() || clean_an.is_empty() || clean_rek.is_empty() {
-        return Err("Nama bank, A/N, dan nomor rekening tidak boleh kosong.".to_string());
-    }
-    if clean_signer.is_empty() || clean_title.is_empty() {
-        return Err("Nama penandatangan dan jabatan tidak boleh kosong.".to_string());
-    }
-    if !default_tax_rate.is_finite() || !(0.0..=100.0).contains(&default_tax_rate) {
-        return Err("Tarif pajak bawaan harus antara 0% dan 100%.".to_string());
-    }
-    let clean_mode = invoice::normalize_signature_mode(
-        Some(&signature_mode),
-        invoice::DEFAULT_SIGNATURE_MODE,
-    )?;
-
-    let clean_note = if payment_note.trim().is_empty() {
-        invoice::DEFAULT_PAYMENT_NOTE.to_string()
-    } else {
-        payment_note.trim().to_string()
-    };
-    let clean_city = if issued_city.trim().is_empty() {
-        invoice::DEFAULT_ISSUED_CITY.to_string()
-    } else {
-        issued_city.trim().to_string()
-    };
-
-    let mut updates = HashMap::new();
-    updates.insert("invBankName".to_string(), clean_bank.to_string());
-    updates.insert("invBankAccountName".to_string(), clean_an.to_string());
-    updates.insert("invBankAccountNumber".to_string(), clean_rek.to_string());
-    updates.insert("invPaymentNote".to_string(), clean_note);
-    updates.insert("invDefaultTaxRate".to_string(), format!("{}", default_tax_rate));
-    updates.insert("invIssuedCity".to_string(), clean_city);
-    updates.insert("invSignerName".to_string(), clean_signer.to_string());
-    updates.insert("invSignerTitle".to_string(), clean_title.to_string());
-    updates.insert("invSignatureMode".to_string(), clean_mode);
-
-    let settings = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        db::update_settings(&conn, &updates)?;
-        let _ = db::upsert_default_invoice_bank_from_settings(&conn, clean_bank, clean_an, clean_rek);
-        db::get_settings(&conn)?
-    };
-    Ok(invoice::build_invoice_settings_payload(
-        &state.cert_assets_dir,
-        &settings,
-    ))
+    update_invoice_settings_inner(
+        &state,
+        &bank_name,
+        &bank_account_name,
+        &bank_account_number,
+        &payment_note,
+        default_tax_rate,
+        &issued_city,
+        &signer_name,
+        &signer_title,
+        &signature_mode,
+    )
 }
 
 #[tauri::command]
 pub fn get_invoice_holds(state: State<'_, AppState>) -> Result<Vec<InvoiceHoldRow>, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_invoice_holds(&conn)
+    get_invoice_holds_inner(&state)
 }
 
 #[tauri::command]
@@ -1281,16 +2010,12 @@ pub fn save_invoice_hold(
     state: State<'_, AppState>,
     payload: InvoiceHoldInput,
 ) -> Result<InvoiceHoldRow, String> {
-    let caller = require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::save_invoice_hold(&conn, &payload, Some(&caller.username))
+    save_invoice_hold_inner(&state, &payload)
 }
 
 #[tauri::command]
 pub fn delete_invoice_hold(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::delete_invoice_hold(&conn, id)
+    delete_invoice_hold_inner(&state, id)
 }
 
 #[tauri::command]
@@ -1298,9 +2023,7 @@ pub fn get_invoice_catalog_items(
     state: State<'_, AppState>,
     item_type: Option<String>,
 ) -> Result<Vec<InvoiceCatalogItemRow>, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_invoice_catalog_items(&conn, item_type.as_deref())
+    get_invoice_catalog_items_inner(&state, item_type.as_deref())
 }
 
 #[tauri::command]
@@ -1308,25 +2031,19 @@ pub fn save_invoice_catalog_item(
     state: State<'_, AppState>,
     payload: InvoiceCatalogItemInput,
 ) -> Result<InvoiceCatalogItemRow, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::save_invoice_catalog_item(&conn, &payload)
+    save_invoice_catalog_item_inner(&state, &payload)
 }
 
 #[tauri::command]
 pub fn delete_invoice_catalog_item(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::delete_invoice_catalog_item(&conn, id)
+    delete_invoice_catalog_item_inner(&state, id)
 }
 
 #[tauri::command]
 pub fn get_invoice_bank_accounts(
     state: State<'_, AppState>,
 ) -> Result<Vec<InvoiceBankAccountRow>, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_invoice_bank_accounts(&conn)
+    get_invoice_bank_accounts_inner(&state)
 }
 
 #[tauri::command]
@@ -1334,14 +2051,146 @@ pub fn save_invoice_bank_account(
     state: State<'_, AppState>,
     payload: InvoiceBankAccountInput,
 ) -> Result<InvoiceBankAccountRow, String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::save_invoice_bank_account(&conn, &payload)
+    save_invoice_bank_account_inner(&state, &payload)
 }
 
 #[tauri::command]
 pub fn delete_invoice_bank_account(state: State<'_, AppState>, id: i64) -> Result<(), String> {
-    require_authenticated(&state)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::delete_invoice_bank_account(&conn, id)
+    delete_invoice_bank_account_inner(&state, id)
+}
+
+#[tauri::command]
+pub fn get_invoice_cloud_status(
+    state: State<'_, AppState>,
+) -> Result<InvoiceCloudStatus, String> {
+    get_invoice_cloud_status_inner(&state)
+}
+
+#[tauri::command]
+pub fn configure_invoice_cloud(
+    state: State<'_, AppState>,
+    cloud_enabled: bool,
+    cloud_url: String,
+) -> Result<InvoiceCloudStatus, String> {
+    configure_invoice_cloud_inner(&state, cloud_enabled, &cloud_url)
+}
+
+#[tauri::command]
+pub fn test_invoice_cloud_connection(
+    state: State<'_, AppState>,
+    cloud_url: String,
+) -> Result<CloudHealthResponse, String> {
+    test_invoice_cloud_connection_inner(&state, &cloud_url)
+}
+
+#[tauri::command]
+pub fn invoice_cloud_login(
+    state: State<'_, AppState>,
+    username: String,
+    pin: String,
+) -> Result<InvoiceCloudStatus, String> {
+    invoice_cloud_login_inner(&state, &username, &pin)
+}
+
+#[tauri::command]
+pub fn invoice_cloud_logout(state: State<'_, AppState>) -> Result<InvoiceCloudStatus, String> {
+    invoice_cloud_logout_inner(&state)
+}
+
+#[tauri::command]
+pub fn get_local_invoice_migration_summary(
+    state: State<'_, AppState>,
+) -> Result<LocalMigrationSummary, String> {
+    get_local_invoice_migration_summary_inner(&state)
+}
+
+#[tauri::command]
+pub fn migrate_local_invoices_to_cloud(
+    state: State<'_, AppState>,
+    cloud_url: String,
+    username: String,
+    pin: String,
+    overwrite_settings: bool,
+    overwrite_assets: bool,
+) -> Result<MigrationReport, String> {
+    migrate_local_invoices_to_cloud_inner(
+        &state,
+        &cloud_url,
+        &username,
+        &pin,
+        overwrite_settings,
+        overwrite_assets,
+    )
+}
+
+#[tauri::command]
+pub fn get_invoice_cloud_settings(
+    state: State<'_, AppState>,
+) -> Result<CloudSettingsResponse, String> {
+    get_invoice_cloud_settings_inner(&state)
+}
+
+#[tauri::command]
+pub fn update_invoice_cloud_settings(
+    state: State<'_, AppState>,
+    payload: UpdateInvoiceSettingsInput,
+) -> Result<CloudSettingsResponse, String> {
+    update_invoice_cloud_settings_inner(&state, &payload)
+}
+
+#[tauri::command]
+pub fn upload_invoice_cloud_asset(
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<Option<CloudSettingsResponse>, String> {
+    require_admin(&state)?;
+    validate_asset_kind(&kind)?;
+    let pick_target = rfd::FileDialog::new()
+        .add_filter(
+            "Gambar PNG / JPEG (*.png, *.jpg, *.jpeg)",
+            &["png", "jpg", "jpeg"],
+        )
+        .pick_file();
+    let Some(src_path) = pick_target else {
+        return Ok(None);
+    };
+    upload_invoice_cloud_asset_file_inner(&state, &kind, &src_path).map(Some)
+}
+
+#[tauri::command]
+pub fn clear_invoice_cloud_asset(
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<CloudSettingsResponse, String> {
+    clear_invoice_cloud_asset_inner(&state, &kind)
+}
+
+#[tauri::command]
+pub fn invoice_cloud_list_users(
+    state: State<'_, AppState>,
+) -> Result<Vec<CloudUserProfile>, String> {
+    invoice_cloud_list_users_inner(&state)
+}
+
+#[tauri::command]
+pub fn invoice_cloud_create_user(
+    state: State<'_, AppState>,
+    payload: CreateUserInput,
+) -> Result<CloudUserProfile, String> {
+    invoice_cloud_create_user_inner(&state, &payload)
+}
+
+#[tauri::command]
+pub fn invoice_cloud_delete_user(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    invoice_cloud_delete_user_inner(&state, id)
+}
+
+#[tauri::command]
+pub fn invoice_cloud_change_pin(
+    state: State<'_, AppState>,
+    target_user_id: Option<i64>,
+    current_pin: Option<String>,
+    new_pin: String,
+) -> Result<(), String> {
+    invoice_cloud_change_pin_inner(&state, target_user_id, current_pin.as_deref(), &new_pin)
 }

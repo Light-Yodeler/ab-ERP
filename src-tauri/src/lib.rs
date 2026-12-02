@@ -10,6 +10,7 @@ pub mod optimizer;
 pub mod tax_report;
 
 use commands::*;
+use invoice_cloud_sync::CloudSessionState;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -28,6 +29,7 @@ pub fn run() {
         archive_dir,
         cert_assets_dir,
         current_user: Mutex::new(None),
+        cloud_session: Mutex::new(CloudSessionState::default()),
     };
 
     tauri::Builder::default()
@@ -124,6 +126,22 @@ pub fn run() {
             get_invoice_bank_accounts,
             save_invoice_bank_account,
             delete_invoice_bank_account,
+            // Invoice Cloud Sync, Migration, Assets & Cloud Users
+            get_invoice_cloud_status,
+            configure_invoice_cloud,
+            test_invoice_cloud_connection,
+            invoice_cloud_login,
+            invoice_cloud_logout,
+            get_local_invoice_migration_summary,
+            migrate_local_invoices_to_cloud,
+            get_invoice_cloud_settings,
+            update_invoice_cloud_settings,
+            upload_invoice_cloud_asset,
+            clear_invoice_cloud_asset,
+            invoice_cloud_list_users,
+            invoice_cloud_create_user,
+            invoice_cloud_delete_user,
+            invoice_cloud_change_pin,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
