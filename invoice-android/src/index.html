@@ -4,8 +4,798 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Anda Invoice</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <main>Anda Invoice</main>
+  <!-- Auth / Login & Server Setup Screen -->
+  <section id="auth-screen" class="auth-screen" aria-labelledby="auth-title">
+    <div class="auth-container">
+      <div class="auth-brand">
+        <div class="auth-mark" aria-hidden="true">AB</div>
+        <div>
+          <h1 id="auth-title" class="auth-title">Anda Invoice</h1>
+          <p class="auth-subtitle">Anda Bungalows &amp; Restaurant</p>
+        </div>
+      </div>
+
+      <div class="card auth-card">
+        <div class="server-summary-bar">
+          <div class="server-summary-text">
+            <span class="field-label-sm">Server Cloud</span>
+            <span id="auth-server-preview" class="font-mono server-url-preview">Belum diatur</span>
+          </div>
+          <button type="button" id="btn-toggle-server-panel" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="auth-server-panel">
+            Atur Server
+          </button>
+        </div>
+
+        <div id="auth-server-panel" class="server-panel hidden">
+          <div class="field-group">
+            <label for="server-url-input" class="field-label">URL Cloudflare Worker</label>
+            <input type="url" id="server-url-input" class="field-control font-mono"
+              placeholder="https://anda-invoice-cloud.workers.dev"
+              autocorrect="off" autocapitalize="none" spellcheck="false" />
+            <p class="field-hint">Gunakan HTTPS untuk server produksi, atau http://localhost:8787 untuk uji lokal.</p>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-test-connection" class="btn btn-secondary">Uji Koneksi</button>
+            <button type="button" id="btn-save-server" class="btn btn-primary">Simpan URL</button>
+          </div>
+          <div id="server-conn-status" class="status-banner hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <form id="login-form" class="login-form" novalidate>
+          <div class="field-group">
+            <label for="login-username" class="field-label">Username</label>
+            <input type="text" id="login-username" class="field-control"
+              placeholder="Contoh: admin atau staff"
+              autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required />
+          </div>
+
+          <div class="field-group">
+            <label for="login-pin" class="field-label">PIN</label>
+            <input type="password" id="login-pin" class="field-control font-mono"
+              placeholder="Masukkan PIN akun"
+              inputmode="numeric" autocomplete="current-password" required />
+          </div>
+
+          <div id="login-status" class="status-banner hidden" role="alert"></div>
+
+          <button type="submit" id="btn-login" class="btn btn-primary btn-block">Masuk ke Cloud</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- Authenticated 5-Tab Workspace -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="app-header">
+      <div class="header-identity">
+        <span id="header-business-name" class="header-business">ANDA BUNGALOWS &amp; RESTAURANT</span>
+        <span id="header-user-info" class="header-user">Pengguna</span>
+      </div>
+      <div class="header-controls">
+        <span id="cloud-status-pill" class="cloud-pill is-online">
+          <span class="cloud-dot" aria-hidden="true"></span>
+          <span id="cloud-status-text">Cloud Online</span>
+        </span>
+        <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">Keluar</button>
+      </div>
+    </header>
+
+    <main id="app-main" class="app-main">
+      <!-- TAB 1: BUAT INVOICE -->
+      <section id="tab-create" class="tab-panel" aria-labelledby="create-heading">
+        <div class="section-header-row">
+          <div class="title-with-badge">
+            <h1 id="create-heading" class="section-title">Buat Invoice Baru</h1>
+            <span id="draft-dirty-badge" class="status-pill is-dp hidden">Draf belum disimpan</span>
+          </div>
+          <button type="button" id="btn-reset-form" class="btn btn-secondary btn-sm">Reset</button>
+        </div>
+
+        <div id="edit-mode-banner" class="context-banner is-edit hidden">
+          <span id="edit-mode-label" class="context-banner-text">Mode Edit</span>
+          <div class="context-banner-actions">
+            <button type="button" id="btn-duplicate-editing" class="btn btn-secondary btn-sm">Duplikat</button>
+            <button type="button" id="btn-cancel-edit" class="btn btn-secondary btn-sm">Batal Edit</button>
+          </div>
+        </div>
+
+        <div id="active-hold-banner" class="context-banner is-hold hidden">
+          <span id="active-hold-label" class="context-banner-text">Melanjutkan Hold</span>
+        </div>
+
+        <form id="invoice-form" class="stack-gap" novalidate>
+          <input type="hidden" id="inv-type" value="room" />
+
+          <!-- Type Toggle -->
+          <div class="segmented-control" role="group" aria-label="Jenis Invoice">
+            <button type="button" id="btn-type-room" class="segmented-btn is-active" data-inv-type="room" aria-pressed="true">
+              Kamar (Bungalows)
+            </button>
+            <button type="button" id="btn-type-resto" class="segmented-btn" data-inv-type="restaurant" aria-pressed="false">
+              Resto (Restaurant)
+            </button>
+          </div>
+
+          <!-- Number & Dates Card -->
+          <div class="card form-card">
+            <div class="field-group">
+              <label for="inv-no" class="field-label">Nomor Invoice</label>
+              <div class="inline-field-row">
+                <input type="text" id="inv-no" class="field-control font-mono"
+                  placeholder="INV/ABR-RM/XII/2026/001"
+                  autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <button type="button" id="btn-inv-auto-no" class="btn btn-secondary">Otomatis</button>
+              </div>
+              <p id="inv-no-hint" class="field-hint">Kosongkan atau tekan Otomatis untuk penomoran berurutan dari Cloud.</p>
+            </div>
+
+            <div class="grid-2">
+              <div class="field-group">
+                <label for="inv-issue-date" class="field-label">Tanggal Terbit</label>
+                <input type="date" id="inv-issue-date" class="field-control" required />
+              </div>
+              <div class="field-group">
+                <label for="inv-payment-due" class="field-label">Jatuh Tempo</label>
+                <input type="date" id="inv-payment-due" class="field-control" required />
+              </div>
+            </div>
+
+            <div id="room-dates-group" class="grid-2">
+              <div class="field-group">
+                <label for="inv-checkin" class="field-label">Check-in</label>
+                <input type="date" id="inv-checkin" class="field-control" />
+              </div>
+              <div class="field-group">
+                <label for="inv-checkout" class="field-label">Check-out</label>
+                <input type="date" id="inv-checkout" class="field-control" />
+              </div>
+            </div>
+
+            <div id="resto-date-group" class="field-group hidden">
+              <label for="inv-event-date" class="field-label">Tanggal Acara / Order</label>
+              <input type="date" id="inv-event-date" class="field-control" />
+            </div>
+          </div>
+
+          <!-- Guest Details Card -->
+          <div class="card form-card">
+            <div class="field-group">
+              <label for="inv-bill-to" class="field-label">Ditagihkan Kepada (Tamu / Agen) *</label>
+              <input type="text" id="inv-bill-to" class="field-control" placeholder="Nama tamu atau agen perjalanan" required />
+            </div>
+            <div class="field-group">
+              <label for="inv-contact" class="field-label">Kontak / WhatsApp (Opsional)</label>
+              <input type="text" id="inv-contact" class="field-control" placeholder="No. HP / WhatsApp / Email" />
+            </div>
+          </div>
+
+          <!-- Items Card -->
+          <div class="card form-card">
+            <div class="card-top-row">
+              <h2 id="items-heading" class="card-subtitle">Item Tagihan (<span id="items-count-badge">1</span>/25)</h2>
+              <button type="button" id="btn-add-item" class="btn btn-secondary btn-sm">+ Tambah Item</button>
+            </div>
+
+            <div class="field-group">
+              <label for="inv-catalog-picker" class="field-label">Tambah Cepat dari Katalog</label>
+              <select id="inv-catalog-picker" class="field-control">
+                <option value="">+ Pilih item dari Katalog...</option>
+              </select>
+            </div>
+
+            <datalist id="inv-catalog-datalist"></datalist>
+
+            <div id="inv-items-list" class="items-stack" role="group" aria-labelledby="items-heading"></div>
+          </div>
+
+          <!-- Discount, Tax & DP Card -->
+          <div class="card form-card">
+            <h2 class="card-subtitle">Diskon, Pajak &amp; Pembayaran</h2>
+
+            <div class="grid-2">
+              <div class="field-group">
+                <label for="inv-discount-type" class="field-label">Jenis Diskon</label>
+                <select id="inv-discount-type" class="field-control">
+                  <option value="none">Tanpa Diskon</option>
+                  <option value="percent">Persentase (%)</option>
+                  <option value="amount">Nominal (Rp)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="inv-discount-value" class="field-label">Nilai Diskon</label>
+                <input type="number" id="inv-discount-value" class="field-control font-mono" min="0" step="any" value="0" disabled />
+              </div>
+            </div>
+
+            <div class="grid-2 align-end">
+              <label class="checkbox-card" for="inv-tax-enabled">
+                <input type="checkbox" id="inv-tax-enabled" />
+                <span>Sertakan Pajak / PB1</span>
+              </label>
+              <div class="field-group">
+                <label for="inv-tax-rate" class="field-label">Tarif Pajak (%)</label>
+                <input type="number" id="inv-tax-rate" class="field-control font-mono" min="0" max="100" step="0.5" value="10" disabled />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="inv-down-payment" class="field-label">Uang Muka / DP (Rp)</label>
+              <div class="inline-field-row">
+                <input type="number" id="inv-down-payment" class="field-control font-mono" min="0" step="1000" value="0" />
+                <button type="button" id="btn-mark-paid" class="btn btn-secondary">Tandai Lunas</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Bank, Signature & Notes Card -->
+          <div class="card form-card">
+            <h2 class="card-subtitle">Rekening, Tanda Tangan &amp; Catatan</h2>
+
+            <div class="field-group">
+              <label for="inv-bank-select" class="field-label">Rekening Tujuan Transfer</label>
+              <select id="inv-bank-select" class="field-control"></select>
+            </div>
+
+            <div id="inv-bank-manual-group" class="sub-box hidden">
+              <div class="field-group">
+                <label for="inv-bank-name" class="field-label">Nama Bank</label>
+                <input type="text" id="inv-bank-name" class="field-control" placeholder="Contoh: Bank BRI" />
+              </div>
+              <div class="field-group">
+                <label for="inv-bank-account-name" class="field-label">Atas Nama</label>
+                <input type="text" id="inv-bank-account-name" class="field-control" placeholder="Nama pemilik rekening" />
+              </div>
+              <div class="field-group">
+                <label for="inv-bank-account-number" class="field-label">Nomor Rekening</label>
+                <input type="text" id="inv-bank-account-number" class="field-control font-mono" placeholder="0191-0109-..." />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="inv-signature-mode" class="field-label">Mode Tanda Tangan</label>
+              <select id="inv-signature-mode" class="field-control">
+                <option value="digital">TTD &amp; Stempel Digital</option>
+                <option value="wet">Tanda Tangan Basah</option>
+                <option value="none">Tanpa Tanda Tangan</option>
+              </select>
+            </div>
+
+            <div class="field-group">
+              <label for="inv-notes" class="field-label">Catatan (Opsional)</label>
+              <textarea id="inv-notes" class="field-control" rows="2" placeholder="Catatan tambahan untuk tamu..."></textarea>
+            </div>
+          </div>
+
+          <!-- Live Summary Card -->
+          <div id="inv-summary-card" class="card summary-card" aria-live="polite">
+            <div class="summary-row">
+              <span>Subtotal</span>
+              <strong id="sum-subtotal" class="font-mono">Rp 0</strong>
+            </div>
+            <div id="sum-discount-row" class="summary-row hidden">
+              <span id="sum-discount-label">Diskon</span>
+              <strong id="sum-discount" class="font-mono text-danger">-Rp 0</strong>
+            </div>
+            <div id="sum-tax-row" class="summary-row hidden">
+              <span id="sum-tax-label">Pajak / PB1 (10%)</span>
+              <strong id="sum-tax" class="font-mono">Rp 0</strong>
+            </div>
+            <div class="summary-row summary-total">
+              <span>Total Tagihan</span>
+              <strong id="sum-total" class="font-mono">Rp 0</strong>
+            </div>
+            <div id="sum-dp-row" class="summary-row hidden">
+              <span>Uang Muka (DP)</span>
+              <strong id="sum-dp" class="font-mono">-Rp 0</strong>
+            </div>
+            <div id="sum-due-box" class="summary-due-row">
+              <span>Sisa Tagihan</span>
+              <strong id="sum-balance" class="font-mono">Rp 0</strong>
+            </div>
+          </div>
+
+          <div id="inv-form-error" class="status-banner is-error hidden" role="alert" tabindex="-1"></div>
+
+          <div class="form-actions-bar">
+            <button type="button" id="btn-preview-form" class="btn btn-secondary">Pratinjau &amp; PDF</button>
+            <button type="button" id="btn-hold-invoice" class="btn btn-secondary">Tahan (Hold)</button>
+            <button type="submit" id="btn-save-invoice" class="btn btn-primary btn-save-main">Simpan Invoice</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- TAB 2: HOLD -->
+      <section id="tab-holds" class="tab-panel hidden" aria-labelledby="holds-heading">
+        <div class="section-header-row">
+          <h1 id="holds-heading" class="section-title">Antrean Hold</h1>
+          <button type="button" id="btn-refresh-holds" class="btn btn-secondary btn-sm">Muat Ulang</button>
+        </div>
+
+        <div id="holds-state" class="state-box hidden" role="status" aria-live="polite"></div>
+        <div id="holds-list" class="cards-list"></div>
+      </section>
+
+      <!-- TAB 3: ARSIP -->
+      <section id="tab-archive" class="tab-panel hidden" aria-labelledby="archive-heading">
+        <div class="section-header-row">
+          <h1 id="archive-heading" class="section-title">Arsip Invoice</h1>
+          <button type="button" id="btn-refresh-archive" class="btn btn-secondary btn-sm">Muat Ulang</button>
+        </div>
+
+        <div class="card filter-card">
+          <div class="field-group">
+            <label for="archive-search" class="field-label">Cari No. Invoice atau Tamu</label>
+            <input type="search" id="archive-search" class="field-control" placeholder="Ketik nomor invoice atau nama tamu..." />
+          </div>
+          <div class="grid-3">
+            <div class="field-group">
+              <label for="archive-filter-type" class="field-label">Tipe</label>
+              <select id="archive-filter-type" class="field-control">
+                <option value="all">Semua</option>
+                <option value="room">Kamar</option>
+                <option value="restaurant">Resto</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="archive-filter-status" class="field-label">Status</label>
+              <select id="archive-filter-status" class="field-control">
+                <option value="all">Semua</option>
+                <option value="unpaid">Belum Lunas</option>
+                <option value="dp">DP</option>
+                <option value="paid">Lunas</option>
+                <option value="void">Void</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="archive-filter-year" class="field-label">Tahun</label>
+              <select id="archive-filter-year" class="field-control">
+                <option value="all">Semua</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div id="archive-counters" class="counters-grid" aria-label="Ringkasan status arsip">
+          <div class="counter-chip"><span class="counter-label">Belum Lunas</span><strong id="cnt-unpaid" class="font-mono">0</strong></div>
+          <div class="counter-chip"><span class="counter-label">DP</span><strong id="cnt-dp" class="font-mono">0</strong></div>
+          <div class="counter-chip"><span class="counter-label">Lunas</span><strong id="cnt-paid" class="font-mono">0</strong></div>
+          <div class="counter-chip"><span class="counter-label">Void</span><strong id="cnt-void" class="font-mono">0</strong></div>
+        </div>
+
+        <div id="archive-state" class="state-box hidden" role="status" aria-live="polite"></div>
+        <div id="archive-list" class="cards-list"></div>
+
+        <div id="archive-pagination" class="pagination-bar hidden">
+          <button type="button" id="btn-archive-prev" class="btn btn-secondary btn-sm">Sebelumnya</button>
+          <span id="archive-page-info" class="pagination-info font-mono">Hal 1 / 1</span>
+          <button type="button" id="btn-archive-next" class="btn btn-secondary btn-sm">Berikutnya</button>
+        </div>
+      </section>
+
+      <!-- TAB 4: KATALOG -->
+      <section id="tab-catalog" class="tab-panel hidden" aria-labelledby="catalog-heading">
+        <div class="section-header-row">
+          <h1 id="catalog-heading" class="section-title">Katalog &amp; Rekening</h1>
+          <button type="button" id="btn-refresh-catalog" class="btn btn-secondary btn-sm">Muat Ulang</button>
+        </div>
+
+        <div class="segmented-control" role="tablist" aria-label="Bagian Katalog">
+          <button type="button" id="seg-catalog-items" class="segmented-btn is-active" role="tab" aria-selected="true" aria-controls="catalog-items-panel">
+            Item Kamar &amp; Resto
+          </button>
+          <button type="button" id="seg-catalog-banks" class="segmented-btn" role="tab" aria-selected="false" aria-controls="catalog-banks-panel">
+            Rekening Bank
+          </button>
+        </div>
+
+        <!-- Catalog Items Subpanel -->
+        <div id="catalog-items-panel" role="tabpanel" aria-labelledby="seg-catalog-items" class="stack-gap">
+          <form id="catalog-item-form" class="card form-card" novalidate>
+            <h2 id="cat-form-title" class="card-subtitle">Tambah Item Katalog</h2>
+            <input type="hidden" id="cat-item-id" value="" />
+            <div class="grid-2">
+              <div class="field-group">
+                <label for="cat-item-type" class="field-label">Kategori</label>
+                <select id="cat-item-type" class="field-control">
+                  <option value="room">Kamar</option>
+                  <option value="restaurant">Resto</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="cat-item-price" class="field-label">Harga Satuan (Rp)</label>
+                <input type="number" id="cat-item-price" class="field-control font-mono" min="0" step="1000" required />
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="cat-item-name" class="field-label">Nama Item</label>
+              <input type="text" id="cat-item-name" class="field-control" placeholder="Contoh: Deluxe Bungalow AC" required />
+            </div>
+            <div class="btn-row">
+              <button type="submit" id="btn-save-cat-item" class="btn btn-primary">Simpan Item</button>
+              <button type="button" id="btn-cancel-cat-item" class="btn btn-secondary hidden">Batal Edit</button>
+            </div>
+          </form>
+
+          <div class="field-group">
+            <label for="catalog-filter-type" class="field-label">Filter Daftar Item</label>
+            <select id="catalog-filter-type" class="field-control">
+              <option value="all">Semua Kategori</option>
+              <option value="room">Kamar saja</option>
+              <option value="restaurant">Resto saja</option>
+            </select>
+          </div>
+
+          <div id="catalog-items-state" class="state-box hidden" role="status" aria-live="polite"></div>
+          <div id="catalog-items-list" class="cards-list"></div>
+        </div>
+
+        <!-- Bank Accounts Subpanel -->
+        <div id="catalog-banks-panel" role="tabpanel" aria-labelledby="seg-catalog-banks" class="stack-gap hidden">
+          <form id="bank-account-form" class="card form-card" novalidate>
+            <h2 id="bank-form-title" class="card-subtitle">Tambah Rekening Bank</h2>
+            <input type="hidden" id="bank-edit-id" value="" />
+            <div class="field-group">
+              <label for="bank-name-input" class="field-label">Nama Bank</label>
+              <input type="text" id="bank-name-input" class="field-control" placeholder="Contoh: Bank BRI" required />
+            </div>
+            <div class="field-group">
+              <label for="bank-account-name-input" class="field-label">Atas Nama</label>
+              <input type="text" id="bank-account-name-input" class="field-control" placeholder="Nama pemilik rekening" required />
+            </div>
+            <div class="field-group">
+              <label for="bank-account-number-input" class="field-label">Nomor Rekening</label>
+              <input type="text" id="bank-account-number-input" class="field-control font-mono" placeholder="0191-0109-..." required />
+            </div>
+            <label class="checkbox-card" for="bank-is-default-input">
+              <input type="checkbox" id="bank-is-default-input" />
+              <span>Jadikan Rekening Utama</span>
+            </label>
+            <div class="btn-row">
+              <button type="submit" id="btn-save-bank" class="btn btn-primary">Simpan Rekening</button>
+              <button type="button" id="btn-cancel-bank" class="btn btn-secondary hidden">Batal Edit</button>
+            </div>
+          </form>
+
+          <div id="bank-accounts-state" class="state-box hidden" role="status" aria-live="polite"></div>
+          <div id="bank-accounts-list" class="cards-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5: PENGATURAN -->
+      <section id="tab-settings" class="tab-panel hidden" aria-labelledby="settings-heading">
+        <div class="section-header-row">
+          <h1 id="settings-heading" class="section-title">Pengaturan</h1>
+        </div>
+
+        <div class="stack-gap">
+          <!-- Profile & Theme & Server -->
+          <div class="card form-card">
+            <h2 class="card-subtitle">Akun &amp; Tampilan</h2>
+            <div class="profile-summary">
+              <div>
+                <div id="settings-user-fullname" class="profile-name">-</div>
+                <div id="settings-user-meta" class="profile-meta font-mono">-</div>
+              </div>
+              <span id="settings-role-badge" class="status-pill is-unpaid">staff</span>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="field-label">Tema Tampilan</div>
+                <div id="theme-mode-desc" class="field-hint">Mode Terang aktif</div>
+              </div>
+              <button type="button" id="btn-toggle-theme" class="btn btn-secondary">Ubah ke Gelap</button>
+            </div>
+
+            <div class="setting-row">
+              <div class="server-info-col">
+                <div class="field-label">URL Server Cloud</div>
+                <div id="settings-server-url" class="field-hint font-mono text-break">-</div>
+              </div>
+              <button type="button" id="btn-open-server-modal" class="btn btn-secondary btn-sm">Ubah URL</button>
+            </div>
+          </div>
+
+          <!-- Change Own PIN -->
+          <form id="change-pin-form" class="card form-card" novalidate>
+            <h2 class="card-subtitle">Ubah PIN Akun</h2>
+            <div class="field-group">
+              <label for="pin-current" class="field-label">PIN Saat Ini</label>
+              <input type="password" id="pin-current" class="field-control font-mono" inputmode="numeric" required />
+            </div>
+            <div class="grid-2">
+              <div class="field-group">
+                <label for="pin-new" class="field-label">PIN Baru</label>
+                <input type="password" id="pin-new" class="field-control font-mono" inputmode="numeric" minlength="4" required />
+              </div>
+              <div class="field-group">
+                <label for="pin-confirm" class="field-label">Konfirmasi PIN Baru</label>
+                <input type="password" id="pin-confirm" class="field-control font-mono" inputmode="numeric" minlength="4" required />
+              </div>
+            </div>
+            <button type="submit" id="btn-change-pin" class="btn btn-primary">Simpan PIN Baru</button>
+          </form>
+
+          <!-- ADMIN ONLY SECTIONS -->
+          <div id="admin-settings-section" class="stack-gap hidden">
+            <!-- Cloud Business & Invoice Settings -->
+            <form id="cloud-settings-form" class="card form-card" novalidate>
+              <h2 class="card-subtitle">Profil Usaha &amp; Default Invoice (Cloud)</h2>
+
+              <div class="field-group">
+                <label for="cfg-biz-name" class="field-label">Nama Usaha</label>
+                <input type="text" id="cfg-biz-name" class="field-control" required />
+              </div>
+              <div class="field-group">
+                <label for="cfg-biz-address" class="field-label">Alamat Usaha</label>
+                <textarea id="cfg-biz-address" class="field-control" rows="2" required></textarea>
+              </div>
+              <div class="field-group">
+                <label for="cfg-biz-contact" class="field-label">Kontak Usaha</label>
+                <input type="text" id="cfg-biz-contact" class="field-control" required />
+              </div>
+
+              <div class="grid-2">
+                <div class="field-group">
+                  <label for="cfg-bank-name" class="field-label">Bank Default</label>
+                  <input type="text" id="cfg-bank-name" class="field-control" required />
+                </div>
+                <div class="field-group">
+                  <label for="cfg-bank-no" class="field-label">No. Rekening Default</label>
+                  <input type="text" id="cfg-bank-no" class="field-control font-mono" required />
+                </div>
+              </div>
+              <div class="field-group">
+                <label for="cfg-bank-an" class="field-label">Atas Nama Rekening Default</label>
+                <input type="text" id="cfg-bank-an" class="field-control" required />
+              </div>
+              <div class="field-group">
+                <label for="cfg-payment-note" class="field-label">Catatan Pembayaran</label>
+                <input type="text" id="cfg-payment-note" class="field-control" required />
+              </div>
+
+              <div class="grid-2">
+                <div class="field-group">
+                  <label for="cfg-tax-rate" class="field-label">Tarif Pajak Default (%)</label>
+                  <input type="number" id="cfg-tax-rate" class="field-control font-mono" min="0" max="100" step="0.5" required />
+                </div>
+                <div class="field-group">
+                  <label for="cfg-issued-city" class="field-label">Kota Terbit</label>
+                  <input type="text" id="cfg-issued-city" class="field-control" required />
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field-group">
+                  <label for="cfg-signer-name" class="field-label">Nama Penandatangan</label>
+                  <input type="text" id="cfg-signer-name" class="field-control" required />
+                </div>
+                <div class="field-group">
+                  <label for="cfg-signer-title" class="field-label">Jabatan</label>
+                  <input type="text" id="cfg-signer-title" class="field-control" required />
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label for="cfg-signature-mode" class="field-label">Mode Tanda Tangan Default</label>
+                <select id="cfg-signature-mode" class="field-control">
+                  <option value="digital">TTD &amp; Stempel Digital</option>
+                  <option value="wet">Tanda Tangan Basah</option>
+                  <option value="none">Tanpa Tanda Tangan</option>
+                </select>
+              </div>
+
+              <button type="submit" id="btn-save-cloud-settings" class="btn btn-primary">Simpan Pengaturan Cloud</button>
+            </form>
+
+            <!-- Cloud Logo & Signature Assets -->
+            <div class="card form-card">
+              <h2 class="card-subtitle">Logo &amp; Tanda Tangan Cloud (Maks. 500 KB)</h2>
+              <p class="field-hint">Format yang diterima: PNG atau JPEG maksimal 512.000 byte (500 KB).</p>
+
+              <div class="asset-block">
+                <div class="asset-preview-wrap">
+                  <img id="settings-logo-preview" class="asset-img" src="" alt="Pratinjau logo usaha" width="88" height="88" />
+                  <span id="settings-logo-badge" class="field-hint">Logo bawaan aktif</span>
+                </div>
+                <div class="asset-controls">
+                  <label for="upload-logo-input" class="btn btn-secondary btn-sm file-btn">Unggah Logo</label>
+                  <input type="file" id="upload-logo-input" class="sr-only" accept="image/png,image/jpeg" />
+                  <button type="button" id="btn-clear-logo" class="btn btn-danger btn-sm">Hapus Logo</button>
+                </div>
+              </div>
+
+              <div class="asset-block">
+                <div class="asset-preview-wrap">
+                  <img id="settings-sig-preview" class="asset-img hidden" src="" alt="Pratinjau tanda tangan digital" width="132" height="68" />
+                  <span id="settings-sig-empty" class="field-hint">Belum ada TTD digital kustom</span>
+                </div>
+                <div class="asset-controls">
+                  <label for="upload-sig-input" class="btn btn-secondary btn-sm file-btn">Unggah TTD</label>
+                  <input type="file" id="upload-sig-input" class="sr-only" accept="image/png,image/jpeg" />
+                  <button type="button" id="btn-clear-sig" class="btn btn-danger btn-sm">Hapus TTD</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cloud Users CRUD -->
+            <div class="card form-card">
+              <div class="card-top-row">
+                <h2 class="card-subtitle">Akun Pengguna Cloud</h2>
+                <button type="button" id="btn-refresh-users" class="btn btn-secondary btn-sm">Muat Ulang</button>
+              </div>
+
+              <form id="create-user-form" class="sub-box stack-gap" novalidate>
+                <div class="grid-2">
+                  <div class="field-group">
+                    <label for="new-user-username" class="field-label">Username</label>
+                    <input type="text" id="new-user-username" class="field-control" autocapitalize="none" autocorrect="off" required />
+                  </div>
+                  <div class="field-group">
+                    <label for="new-user-role" class="field-label">Peran</label>
+                    <select id="new-user-role" class="field-control">
+                      <option value="staff">staff</option>
+                      <option value="admin">admin</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="grid-2">
+                  <div class="field-group">
+                    <label for="new-user-fullname" class="field-label">Nama Lengkap</label>
+                    <input type="text" id="new-user-fullname" class="field-control" required />
+                  </div>
+                  <div class="field-group">
+                    <label for="new-user-pin" class="field-label">PIN Awal</label>
+                    <input type="password" id="new-user-pin" class="field-control font-mono" inputmode="numeric" minlength="4" required />
+                  </div>
+                </div>
+                <button type="submit" id="btn-create-user" class="btn btn-primary">Tambah Pengguna</button>
+              </form>
+
+              <div id="cloud-users-state" class="state-box hidden" role="status" aria-live="polite"></div>
+              <div id="cloud-users-list" class="cards-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Fixed 5-Tab Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Navigasi Utama">
+      <button type="button" class="bottom-nav-btn is-active" data-tab="create" aria-current="page">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Buat</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="holds">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Hold</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="archive">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M4 6h16v4H4zM5 10v9a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-9M10 14h4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Arsip</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="catalog">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M4 7h16M4 12h16M4 17h10" stroke-linecap="round" />
+        </svg>
+        <span>Katalog</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="settings">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Pengaturan</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Global Status Toast -->
+  <div id="app-toast" class="app-toast hidden" role="status" aria-live="polite">
+    <span id="app-toast-text"></span>
+    <button type="button" id="btn-toast-close" class="btn-toast-close" aria-label="Tutup pemberitahuan">&times;</button>
+  </div>
+
+  <!-- Archive Detail Bottom Sheet -->
+  <dialog id="archive-detail-modal" class="bottom-sheet" aria-labelledby="detail-invoice-no">
+    <div class="sheet-card">
+      <div class="sheet-header">
+        <div>
+          <span id="detail-type-pill" class="type-pill is-room">Kamar</span>
+          <h2 id="detail-invoice-no" class="sheet-title font-mono">INV/...</h2>
+        </div>
+        <button type="button" id="btn-close-detail" class="btn btn-secondary btn-sm" aria-label="Tutup detail">Tutup</button>
+      </div>
+      <div id="detail-body" class="sheet-body"></div>
+      <div class="sheet-actions">
+        <button type="button" id="btn-detail-preview" class="btn btn-primary btn-block">Pratinjau &amp; Bagikan PDF</button>
+        <button type="button" id="btn-detail-save-pdf" class="btn btn-secondary btn-block">Simpan PDF ke Downloads</button>
+        <div class="grid-2">
+          <button type="button" id="btn-detail-edit" class="btn btn-secondary">Edit</button>
+          <button type="button" id="btn-detail-duplicate" class="btn btn-secondary">Duplikat ke Baru</button>
+        </div>
+        <div id="detail-admin-actions" class="grid-2 hidden">
+          <button type="button" id="btn-detail-toggle-status" class="btn btn-secondary">Batalkan (Void)</button>
+          <button type="button" id="btn-detail-delete" class="btn btn-danger">Hapus Permanen</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Full-Screen A4 SVG Preview & PDF Action Sheet -->
+  <dialog id="svg-preview-modal" class="fullscreen-modal" aria-labelledby="preview-modal-title">
+    <div class="preview-shell">
+      <header class="preview-header">
+        <div class="preview-title-wrap">
+          <h2 id="preview-modal-title" class="preview-title font-mono">Pratinjau A4</h2>
+        </div>
+        <div class="preview-zoom-controls" role="group" aria-label="Kontrol Zoom">
+          <button type="button" id="btn-zoom-out" class="btn btn-secondary btn-sm" aria-label="Perkecil">-</button>
+          <button type="button" id="btn-zoom-reset" class="btn btn-secondary btn-sm font-mono">100%</button>
+          <button type="button" id="btn-zoom-in" class="btn btn-secondary btn-sm" aria-label="Perbesar">+</button>
+          <button type="button" id="btn-close-preview" class="btn btn-secondary btn-sm">Tutup</button>
+        </div>
+      </header>
+
+      <div id="svg-preview-viewport" class="preview-viewport">
+        <div id="svg-preview-stage" class="preview-stage"></div>
+      </div>
+
+      <footer class="preview-footer">
+        <div id="preview-action-status" class="status-banner hidden" role="status" aria-live="polite"></div>
+        <div class="preview-cta-row">
+          <button type="button" id="btn-preview-save-pdf" class="btn btn-secondary">Simpan PDF</button>
+          <button type="button" id="btn-preview-share-pdf" class="btn btn-primary">Bagikan ke WhatsApp / App</button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- Server URL Modal (from Settings) -->
+  <dialog id="server-url-modal" class="center-dialog" aria-labelledby="server-modal-title">
+    <div class="dialog-card">
+      <div class="sheet-header">
+        <h2 id="server-modal-title" class="sheet-title">Ubah URL Server Cloud</h2>
+        <button type="button" id="btn-close-server-modal" class="btn btn-secondary btn-sm">Tutup</button>
+      </div>
+      <div class="stack-gap">
+        <p class="field-hint">Jika URL diubah ke alamat berbeda, sesi login saat ini akan direset dan Anda perlu login ulang.</p>
+        <div class="field-group">
+          <label for="modal-server-url-input" class="field-label">URL Cloudflare Worker</label>
+          <input type="url" id="modal-server-url-input" class="field-control font-mono"
+            placeholder="https://anda-invoice-cloud.workers.dev"
+            autocorrect="off" autocapitalize="none" spellcheck="false" />
+        </div>
+        <div id="modal-server-status" class="status-banner hidden" role="status" aria-live="polite"></div>
+        <div class="btn-row">
+          <button type="button" id="btn-modal-test-server" class="btn btn-secondary">Uji Koneksi</button>
+          <button type="button" id="btn-modal-save-server" class="btn btn-primary">Simpan URL</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Inline Confirmation Dialog (No browser alert/confirm/prompt) -->
+  <dialog id="confirm-modal" class="center-dialog" aria-labelledby="confirm-title">
+    <div class="dialog-card">
+      <h2 id="confirm-title" class="sheet-title">Konfirmasi</h2>
+      <p id="confirm-message" class="confirm-message"></p>
+      <div class="btn-row">
+        <button type="button" id="btn-confirm-cancel" class="btn btn-secondary">Batal</button>
+        <button type="button" id="btn-confirm-ok" class="btn btn-primary">Lanjutkan</button>
+      </div>
+    </div>
+  </dialog>
 </body>
 </html>
