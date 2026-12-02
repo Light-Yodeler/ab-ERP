@@ -3169,8 +3169,9 @@ pub fn update_invoice(
         .unchecked_transaction()
         .map_err(|e| format!("Gagal memulai pembaruan invoice: {}", e))?;
 
-    tx.execute(
-        "UPDATE invoices
+    let affected = tx
+        .execute(
+            "UPDATE invoices
          SET bill_to = ?1,
              bill_to_contact = ?2,
              issue_date = ?3,
@@ -3198,38 +3199,44 @@ pub fn update_invoice(
              signer_title = ?25,
              signature_mode = ?26,
              updated_at = datetime('now', 'localtime')
-         WHERE id = ?27",
-        params![
-            computed.bill_to,
-            computed.bill_to_contact,
-            computed.issue_date,
-            computed.payment_due,
-            computed.check_in_date,
-            computed.check_out_date,
-            computed.event_date,
-            computed.discount_type,
-            computed.discount_value,
-            computed.discount_amount,
-            if computed.tax_enabled { 1_i64 } else { 0_i64 },
-            computed.tax_rate,
-            computed.tax_amount,
-            computed.subtotal,
-            computed.total_amount,
-            computed.down_payment,
-            computed.balance_due,
-            computed.status,
-            computed.notes,
-            bank_name,
-            bank_account_name,
-            bank_account_number,
-            issued_city,
-            signer_name,
-            signer_title,
-            sig_mode,
-            id,
-        ],
-    )
-    .map_err(|e| format!("Gagal memperbarui invoice: {}", e))?;
+         WHERE id = ?27 AND status != 'void'",
+            params![
+                computed.bill_to,
+                computed.bill_to_contact,
+                computed.issue_date,
+                computed.payment_due,
+                computed.check_in_date,
+                computed.check_out_date,
+                computed.event_date,
+                computed.discount_type,
+                computed.discount_value,
+                computed.discount_amount,
+                if computed.tax_enabled { 1_i64 } else { 0_i64 },
+                computed.tax_rate,
+                computed.tax_amount,
+                computed.subtotal,
+                computed.total_amount,
+                computed.down_payment,
+                computed.balance_due,
+                computed.status,
+                computed.notes,
+                bank_name,
+                bank_account_name,
+                bank_account_number,
+                issued_city,
+                signer_name,
+                signer_title,
+                sig_mode,
+                id,
+            ],
+        )
+        .map_err(|e| format!("Gagal memperbarui invoice: {}", e))?;
+
+    if affected == 0 {
+        return Err(
+            "Invoice berstatus VOID tidak dapat diedit atau sudah tidak ditemukan.".to_string(),
+        );
+    }
 
     tx.execute("DELETE FROM invoice_items WHERE invoice_id = ?1", params![id])
         .map_err(|e| format!("Gagal mengganti daftar item invoice: {}", e))?;
@@ -3559,24 +3566,25 @@ pub fn upsert_default_invoice_bank_from_settings(
     account_name: &str,
     account_number: &str,
 ) -> Result<(), String> {
-    if let Some(existing_default) = get_default_invoice_bank_row(conn) {
-        let _ = conn.execute("UPDATE invoice_bank_accounts SET is_default = 0", []);
-        conn.execute(
-            "UPDATE invoice_bank_accounts
-             SET bank_name = ?1, account_name = ?2, account_number = ?3, is_default = 1,
-                 updated_at = datetime('now', 'localtime')
-             WHERE id = ?4",
-            params![bank_name, account_name, account_number, existing_default.id],
-        )
-        .map_err(|e| format!("Gagal menyinkronkan rekening bank utama: {}", e))?;
-    } else {
-        conn.execute(
-            "INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default)
-             VALUES (?1, ?2, ?3, 1)",
-            params![bank_name, account_name, account_number],
-        )
-        .map_err(|e| format!("Gagal menyimpan rekening bank utama: {}", e))?;
-    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Gagal memulai transaksi sinkronisasi bank: {}", e))?;
+    tx.execute("UPDATE invoice_bank_accounts SET is_default = 0", [])
+        .map_err(|e| format!("Gagal mengatur ulang rekening bank utama: {}", e))?;
+    tx.execute(
+        "INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default)
+         VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT(bank_name COLLATE NOCASE, account_number COLLATE NOCASE) DO UPDATE SET
+           bank_name = excluded.bank_name,
+           account_name = excluded.account_name,
+           account_number = excluded.account_number,
+           is_default = 1,
+           updated_at = datetime('now', 'localtime')",
+        params![bank_name, account_name, account_number],
+    )
+    .map_err(|e| format!("Gagal menyinkronkan rekening bank utama: {}", e))?;
+    tx.commit()
+        .map_err(|e| format!("Gagal mengesahkan sinkronisasi bank utama: {}", e))?;
     Ok(())
 }
 
@@ -3844,18 +3852,22 @@ pub fn save_invoice_bank_account(
         return Err("Nama bank, atas nama, dan nomor rekening tidak boleh kosong.".to_string());
     }
 
-    let total_rows: i64 = conn
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Gagal memulai transaksi rekening bank: {}", e))?;
+
+    let total_rows: i64 = tx
         .query_row("SELECT COUNT(*) FROM invoice_bank_accounts", [], |r| r.get(0))
         .unwrap_or(0);
     let make_default = input.is_default || total_rows == 0;
 
     if make_default {
-        conn.execute("UPDATE invoice_bank_accounts SET is_default = 0", [])
+        tx.execute("UPDATE invoice_bank_accounts SET is_default = 0", [])
             .map_err(|e| format!("Gagal mengatur status rekening utama: {}", e))?;
     }
 
     let target_id = if let Some(id) = input.id {
-        let affected = conn
+        let affected = tx
             .execute(
                 "UPDATE invoice_bank_accounts
                  SET bank_name = ?1, account_name = ?2, account_number = ?3, is_default = ?4,
@@ -3876,7 +3888,7 @@ pub fn save_invoice_bank_account(
         }
         id
     } else {
-        conn.execute(
+        tx.execute(
             "INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default)
              VALUES (?1, ?2, ?3, ?4)",
             params![bank_name, account_name, account_number, if make_default { 1_i64 } else { 0_i64 }],
@@ -3889,12 +3901,35 @@ pub fn save_invoice_bank_account(
                 format!("Gagal menyimpan rekening bank: {}", msg)
             }
         })?;
-        conn.last_insert_rowid()
+        tx.last_insert_rowid()
     };
 
-    if make_default {
-        let _ = sync_bank_row_to_settings(conn, bank_name, account_name, account_number);
+    if !make_default {
+        tx.execute(
+            "UPDATE invoice_bank_accounts
+             SET is_default = 1, updated_at = datetime('now', 'localtime')
+             WHERE id = (
+               SELECT id FROM invoice_bank_accounts
+               WHERE NOT EXISTS (SELECT 1 FROM invoice_bank_accounts WHERE is_default != 0)
+               ORDER BY id ASC
+               LIMIT 1
+             )",
+            [],
+        )
+        .map_err(|e| format!("Gagal memastikan rekening default tetap ada: {}", e))?;
     }
+
+    if let Some(def_row) = get_default_invoice_bank_row(&tx) {
+        sync_bank_row_to_settings(
+            &tx,
+            &def_row.bank_name,
+            &def_row.account_name,
+            &def_row.account_number,
+        )?;
+    }
+
+    tx.commit()
+        .map_err(|e| format!("Gagal mengesahkan penyimpanan rekening bank: {}", e))?;
 
     conn.query_row(
         "SELECT id, bank_name, account_name, account_number, is_default, updated_at
@@ -3916,7 +3951,11 @@ pub fn save_invoice_bank_account(
 
 /// Deletes a bank account; if it was default and others remain, promotes the first remaining row.
 pub fn delete_invoice_bank_account(conn: &Connection, id: i64) -> Result<(), String> {
-    let was_default: bool = conn
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Gagal memulai penghapusan rekening bank: {}", e))?;
+
+    let was_default: bool = tx
         .query_row(
             "SELECT is_default FROM invoice_bank_accounts WHERE id = ?1",
             params![id],
@@ -3924,23 +3963,27 @@ pub fn delete_invoice_bank_account(conn: &Connection, id: i64) -> Result<(), Str
         )
         .map_err(|_| "Rekening bank tidak ditemukan.".to_string())?;
 
-    conn.execute("DELETE FROM invoice_bank_accounts WHERE id = ?1", params![id])
+    tx.execute("DELETE FROM invoice_bank_accounts WHERE id = ?1", params![id])
         .map_err(|e| format!("Gagal menghapus rekening bank: {}", e))?;
 
     if was_default {
-        if let Some(next_row) = get_default_invoice_bank_row(conn) {
-            let _ = conn.execute(
+        if let Some(next_row) = get_default_invoice_bank_row(&tx) {
+            tx.execute(
                 "UPDATE invoice_bank_accounts SET is_default = 1 WHERE id = ?1",
                 params![next_row.id],
-            );
-            let _ = sync_bank_row_to_settings(
-                conn,
+            )
+            .map_err(|e| format!("Gagal mempromosikan rekening utama pengganti: {}", e))?;
+            sync_bank_row_to_settings(
+                &tx,
                 &next_row.bank_name,
                 &next_row.account_name,
                 &next_row.account_number,
-            );
+            )?;
         }
     }
+
+    tx.commit()
+        .map_err(|e| format!("Gagal mengesahkan penghapusan rekening bank: {}", e))?;
     Ok(())
 }
 

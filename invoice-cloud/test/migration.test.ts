@@ -726,4 +726,71 @@ describe("POST /api/migration/import", () => {
     await expect(ensureDefaultUsersSeeded(env.DB)).resolves.toBeUndefined();
     expect((await loginAs("admin", "123456")).status).toBe(200);
   });
+
+  it("handles concurrent POST /api/migration/import calls idempotently without duplicate rows or 500 errors", async () => {
+    const adminToken = await loginToken("admin", "123456");
+
+    const bundle = {
+      settings: { businessName: "Anda Concurrent Resort" },
+      catalog_items: [
+        { item_type: "room", name: "Race Room", unit_price: 500_000 },
+        { item_type: "restaurant", name: "Race Drink", unit_price: 25_000 },
+      ],
+      bank_accounts: [
+        {
+          bank_name: "Bank BNI",
+          account_name: "Anda Race",
+          account_number: "999-111",
+          is_default: true,
+        },
+      ],
+      sequences: [{ invoice_type: "room", year: 2026, last_seq: 12 }],
+      holds: [
+        {
+          invoice_type: "room",
+          bill_to: "Hold Race Guest",
+          total_amount: 500_000,
+          payload_json: JSON.stringify({ bill_to: "Hold Race Guest", items: [] }),
+        },
+      ],
+    };
+
+    const [r1, r2] = await Promise.all([
+      SELF.fetch("https://example.com/api/migration/import", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(bundle),
+      }),
+      SELF.fetch("https://example.com/api/migration/import", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(bundle),
+      }),
+    ]);
+
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
+    const rep1 = (await r1.json()) as MigrationReport;
+    const rep2 = (await r2.json()) as MigrationReport;
+
+    expect(rep1.inserted.catalog_items + rep2.inserted.catalog_items).toBe(2);
+    expect(rep1.inserted.bank_accounts + rep2.inserted.bank_accounts).toBe(1);
+    expect(rep1.inserted.holds + rep2.inserted.holds).toBe(1);
+
+    const holdCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM invoice_holds"
+    ).first<{ cnt: number }>();
+    expect(holdCount?.cnt).toBe(1);
+
+    const catCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM invoice_catalog_items"
+    ).first<{ cnt: number }>();
+    expect(catCount?.cnt).toBe(2);
+  });
 });

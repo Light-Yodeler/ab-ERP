@@ -83,19 +83,19 @@ impl AndroidAppState {
         let validated = InvoiceCloudClient::new(url, None)?;
         let normalized = validated.base_url().to_string();
 
-        let url_changed = {
-            let mut guard = self.config.lock().expect("config mutex poisoned");
-            let changed = guard.server_url != normalized;
-            guard.server_url = normalized.clone();
-            if changed {
-                guard.token = None;
-            }
-            self.persist_config_locked(&guard)?;
-            changed
-        };
-
-        if url_changed {
-            self.set_cached_settings(None);
+        let mut guard = self.config.lock().expect("config mutex poisoned");
+        let changed = guard.server_url != normalized;
+        guard.server_url = normalized.clone();
+        if changed {
+            guard.token = None;
+        }
+        self.persist_config_locked(&guard)?;
+        if changed {
+            let mut cache_guard = self
+                .cached_settings
+                .lock()
+                .expect("cached_settings mutex poisoned");
+            *cache_guard = None;
         }
 
         Ok(normalized)
@@ -109,15 +109,55 @@ impl AndroidAppState {
 
         let mut guard = self.config.lock().expect("config mutex poisoned");
         guard.token = clean;
-        self.persist_config_locked(&guard)
+        self.persist_config_locked(&guard)?;
+        let mut cache_guard = self
+            .cached_settings
+            .lock()
+            .expect("cached_settings mutex poisoned");
+        *cache_guard = None;
+        Ok(())
     }
 
-    /// Clears the persisted session token and settings cache if the last HTTP response was `401`.
+    /// Clears the persisted session token and settings cache only if the failed 401 request
+    /// still matches the active stored token (prevents a stale 401 from wiping a newer login).
     pub fn clear_session_if_unauthorized(&self, client: &InvoiceCloudClient) {
-        if client.last_http_status() == Some(401) {
-            let _ = self.save_session_token(None);
-            self.set_cached_settings(None);
+        if client.last_http_status() != Some(401) {
+            return;
         }
+        let Some(used_token) = client.token() else {
+            return;
+        };
+        let mut guard = self.config.lock().expect("config mutex poisoned");
+        if guard.token.as_deref() != Some(used_token) {
+            return;
+        }
+        guard.token = None;
+        let _ = self.persist_config_locked(&guard);
+        let mut cache_guard = self
+            .cached_settings
+            .lock()
+            .expect("cached_settings mutex poisoned");
+        *cache_guard = None;
+    }
+
+    /// Caches settings only if the active session token still equals `expected_token`.
+    pub fn set_cached_settings_if_token_matches(
+        &self,
+        expected_token: Option<&str>,
+        settings: CloudSettingsResponse,
+    ) {
+        let guard = self.config.lock().expect("config mutex poisoned");
+        let Some(tok) = expected_token else {
+            return;
+        };
+        if guard.token.as_deref() != Some(tok) {
+            return;
+        }
+        let mut cache_guard = self
+            .cached_settings
+            .lock()
+            .expect("cached_settings mutex poisoned");
+        *cache_guard = Some(settings);
     }
 
     pub fn cached_settings(&self) -> Option<CloudSettingsResponse> {
@@ -252,6 +292,82 @@ mod tests {
             .expect("reload after 401");
         assert_eq!(reloaded_after_401.config().token, None);
         assert_eq!(reloaded_after_401.config().server_url, server_url);
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_stale_401_and_stale_cache_do_not_clobber_newer_session() {
+        let temp = TestTempDir::new("stale_token_guard");
+        let config_dir = temp.path.join("config");
+        let cache_dir = temp.path.join("cache");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().expect("local addr");
+        let server_url = format!("http://{}", addr);
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("read");
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let body = r#"{"error":"Old token expired"}"#;
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).expect("write");
+            stream.flush().expect("flush");
+        });
+
+        let state = AndroidAppState::new(config_dir, cache_dir).expect("init state");
+        state.save_server_url(&server_url).expect("save server url");
+        state
+            .save_session_token(Some("old-token".to_string()))
+            .expect("save old token");
+        let stale_client = state.client().expect("build stale client");
+
+        // User re-logs in before stale_client's 401 returns
+        state
+            .save_session_token(Some("new-token".to_string()))
+            .expect("save new token");
+
+        let _ = stale_client.me().expect_err("stale token 401");
+        state.clear_session_if_unauthorized(&stale_client);
+        assert_eq!(state.config().token.as_deref(), Some("new-token"));
+
+        let sample_settings = CloudSettingsResponse {
+            business_name: "Stale Biz".to_string(),
+            business_address: "Addr".to_string(),
+            contact_number: "123".to_string(),
+            bank_name: "Bank".to_string(),
+            bank_account_name: "Owner".to_string(),
+            bank_account_number: "001".to_string(),
+            payment_note: "Note".to_string(),
+            default_tax_rate: 10.0,
+            issued_city: "Kuta".to_string(),
+            signer_name: "Signer".to_string(),
+            signer_title: "Title".to_string(),
+            signature_mode: "digital".to_string(),
+            has_custom_logo: false,
+            has_custom_signature: false,
+            logo_data_uri: String::new(),
+            signature_data_uri: None,
+        };
+        state.set_cached_settings_if_token_matches(Some("old-token"), sample_settings.clone());
+        assert!(state.cached_settings().is_none());
+
+        state.set_cached_settings_if_token_matches(Some("new-token"), sample_settings);
+        assert_eq!(
+            state.cached_settings().map(|s| s.business_name).as_deref(),
+            Some("Stale Biz")
+        );
 
         handle.join().expect("server thread");
     }

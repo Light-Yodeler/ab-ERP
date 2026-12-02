@@ -811,4 +811,81 @@ describe("invoices numbering, calculation parity, and CRUD routes", () => {
     expect(yearsRes.status).toBe(200);
     expect(await yearsRes.json()).toEqual(["2026", "2025"]);
   });
+
+  it("allocates unique sequential numbers across 10 concurrent auto-numbered POSTs and guards edit-vs-void/delete races", async () => {
+    const adminToken = await loginAs("admin", "123456");
+
+    // 10 simultaneous auto-numbered invoices must all succeed with 10 distinct sequential numbers
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        SELF.fetch("https://example.com/api/invoices", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(
+            makeRoomInput({
+              bill_to: `Concurrent Guest ${idx + 1}`,
+              issue_date: "2026-12-01",
+              payment_due: "2026-12-02",
+            })
+          ),
+        })
+      )
+    );
+
+    for (const res of responses) {
+      expect(res.status).toBe(201);
+    }
+
+    const createdRows = await Promise.all(
+      responses.map((r) => r.json() as Promise<InvoiceRow>)
+    );
+    const numbers = createdRows.map((r) => r.invoice_no);
+    expect(new Set(numbers).size).toBe(10);
+
+    // Concurrent PUT edit vs PATCH void on target invoice: VOID must hold if VOID committed before/after
+    const target = createdRows[0];
+    const [editRes, voidRes] = await Promise.all([
+      SELF.fetch(`https://example.com/api/invoices/${target.id}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(
+          makeRoomInput({
+            bill_to: "Edited During Void Race",
+            issue_date: "2026-12-01",
+            payment_due: "2026-12-02",
+          })
+        ),
+      }),
+      SELF.fetch(`https://example.com/api/invoices/${target.id}/status`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ status: "void" }),
+      }),
+    ]);
+
+    expect(voidRes.status).toBe(200);
+    expect([200, 400]).toContain(editRes.status);
+
+    // Concurrent DELETE must succeed once (200) and return 404 once
+    const [del1, del2] = await Promise.all([
+      SELF.fetch(`https://example.com/api/invoices/${target.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }),
+      SELF.fetch(`https://example.com/api/invoices/${target.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }),
+    ]);
+    expect([del1.status, del2.status].sort((a, b) => a - b)).toEqual([200, 404]);
+  });
 });

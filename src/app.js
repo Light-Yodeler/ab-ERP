@@ -7669,8 +7669,12 @@
     document.getElementById('btn-inv-cancel-edit')?.addEventListener('click', handleResetOrNew);
     document.getElementById('btn-inv-back-to-draft')?.addEventListener('click', () => exitInvArchivePreviewMode());
 
+    let invHoldInFlight = false;
     document.getElementById('btn-inv-hold')?.addEventListener('click', async () => {
-      if (state.invEditingId) return;
+      if (state.invEditingId || invHoldInFlight) return;
+      invHoldInFlight = true;
+      const holdBtn = document.getElementById('btn-inv-hold');
+      if (holdBtn) holdBtn.disabled = true;
       const payload = collectInvFormPayload({ forCreate: true });
       const totals = computeClientInvTotals();
       const draftBlob = collectInvDraftBlob();
@@ -7692,12 +7696,15 @@
       } catch (err) {
         const dropped = await handlePotentialCloudError(err);
         if (!dropped) showInvStatus(`Gagal menahan invoice: ${err}`, 'error');
+      } finally {
+        invHoldInFlight = false;
+        if (holdBtn) holdBtn.disabled = false;
       }
     });
 
     document.getElementById('inv-holds-list')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-hold-action]');
-      if (!btn) return;
+      if (!btn || btn.disabled) return;
       const action = btn.dataset.holdAction;
       const id = parseInt(btn.dataset.id, 10);
       const hold = (state.invHolds || []).find((h) => h.id === id);
@@ -7723,6 +7730,7 @@
           'Batal'
         );
         if (!ok) return;
+        btn.disabled = true;
         try {
           await invoke('delete_invoice_hold', { id: hold.id });
           if (state.invActiveHoldId === hold.id) state.invActiveHoldId = null;
@@ -7731,6 +7739,8 @@
         } catch (err) {
           const dropped = await handlePotentialCloudError(err);
           if (!dropped) showInvStatus(`Gagal menghapus Hold: ${err}`, 'error');
+        } finally {
+          btn.disabled = false;
         }
       }
     });
@@ -7868,11 +7878,13 @@
       } else if (action === 'print') {
         await printInvoiceDocument(row);
       } else if (action === 'toggle-status') {
+        if (btn.disabled) return;
         const nextAction = row.status === 'void' ? 'activate' : 'void';
         const prompt = nextAction === 'void'
           ? `Batalkan (VOID) invoice ${row.invoice_no} untuk ${row.bill_to}?`
           : `Aktifkan kembali invoice ${row.invoice_no}?`;
         if (!(await appConfirm(prompt, 'Konfirmasi Status Invoice'))) return;
+        btn.disabled = true;
         try {
           const updated = await invoke('set_invoice_status', { id: row.id, status: nextAction });
           await loadInvoicesHistory();
@@ -7886,8 +7898,11 @@
         } catch (err) {
           const dropped = await handlePotentialCloudError(err);
           if (!dropped) showInvStatus(String(err), 'error');
+        } finally {
+          btn.disabled = false;
         }
       } else if (action === 'delete') {
+        if (btn.disabled) return;
         const ok = await appConfirm(
           `Hapus permanen invoice ${row.invoice_no} (${row.bill_to}) dari database?`,
           'Konfirmasi Hapus Invoice',
@@ -7896,6 +7911,7 @@
           'Batal'
         );
         if (!ok) return;
+        btn.disabled = true;
         try {
           await invoke('delete_invoice', { id: row.id });
           if (state.invEditingId === row.id) {
@@ -7909,6 +7925,8 @@
         } catch (err) {
           const dropped = await handlePotentialCloudError(err);
           if (!dropped) showInvStatus(String(err), 'error');
+        } finally {
+          btn.disabled = false;
         }
       }
     });
@@ -8023,8 +8041,13 @@
       }
     });
 
+    let invSettingsInFlight = false;
     settingsForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (invSettingsInFlight) return;
+      const submitBtn = settingsForm.querySelector('button[type="submit"]');
+      invSettingsInFlight = true;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         let cfg;
         if (state.invCloudStatus?.cloud_enabled) {
@@ -8081,6 +8104,9 @@
       } catch (err) {
         await handlePotentialCloudError(err);
         appError(String(err), 'Gagal');
+      } finally {
+        invSettingsInFlight = false;
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
@@ -8290,8 +8316,13 @@
       }
     });
 
+    let invCatItemInFlight = false;
     document.getElementById('form-inv-cat-item')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (invCatItemInFlight) return;
+      const saveBtn = document.getElementById('btn-inv-cat-item-save');
+      invCatItemInFlight = true;
+      if (saveBtn) saveBtn.disabled = true;
       const rawId = document.getElementById('inv-cat-item-id').value;
       const payload = {
         id: rawId ? parseInt(rawId, 10) : null,
@@ -8308,11 +8339,19 @@
       } catch (err) {
         await handlePotentialCloudError(err);
         showDlgStatus(String(err), 'error');
+      } finally {
+        invCatItemInFlight = false;
+        if (saveBtn) saveBtn.disabled = false;
       }
     });
 
+    let invCatBankInFlight = false;
     document.getElementById('form-inv-cat-bank')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (invCatBankInFlight) return;
+      const saveBtn = document.getElementById('btn-inv-cat-bank-save');
+      invCatBankInFlight = true;
+      if (saveBtn) saveBtn.disabled = true;
       const rawId = document.getElementById('inv-cat-bank-id').value;
       const payload = {
         id: rawId ? parseInt(rawId, 10) : null,
@@ -8337,6 +8376,9 @@
       } catch (err) {
         await handlePotentialCloudError(err);
         showDlgStatus(String(err), 'error');
+      } finally {
+        invCatBankInFlight = false;
+        if (saveBtn) saveBtn.disabled = false;
       }
     });
   }

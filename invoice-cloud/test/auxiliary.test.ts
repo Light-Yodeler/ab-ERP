@@ -812,5 +812,86 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
     expect(listBanks.status).toBe(200);
     const bankRows = (await listBanks.json()) as BankAccountRow[];
     expect(bankRows).toHaveLength(1);
+    expect(bankRows[0].is_default).toBe(true);
+  });
+
+  it("maintains exactly one default bank across concurrent PUT /api/settings and DELETE/POST /api/banks", async () => {
+    const adminToken = await loginAs("admin", "123456");
+
+    // Concurrent PUT /api/settings with empty invoice_bank_accounts
+    const settingsPayload = {
+      business_name: "Anda Bungalows",
+      business_address: "Jl. Pariwisata Pantai Kuta",
+      contact_number: "+62818",
+      bank_name: "Bank BRI",
+      bank_account_name: "Anda Bungalows",
+      bank_account_number: "0191-01",
+      payment_note: "Transfer",
+      default_tax_rate: 10,
+      issued_city: "Kuta",
+      signer_name: "Agus",
+      signer_title: "Manager",
+      signature_mode: "digital",
+    };
+
+    const [s1, s2] = await Promise.all([
+      SELF.fetch("https://example.com/api/settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(settingsPayload),
+      }),
+      SELF.fetch("https://example.com/api/settings", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(settingsPayload),
+      }),
+    ]);
+    expect(s1.status).toBe(200);
+    expect(s2.status).toBe(200);
+
+    const banksAfterSettings = (await (
+      await SELF.fetch("https://example.com/api/banks", {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })
+    ).json()) as BankAccountRow[];
+    expect(banksAfterSettings).toHaveLength(1);
+    expect(banksAfterSettings[0].is_default).toBe(true);
+
+    // Concurrent DELETE default bank + POST new bank
+    const [delRes, createRes] = await Promise.all([
+      SELF.fetch(`https://example.com/api/banks/${banksAfterSettings[0].id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${adminToken}` },
+      }),
+      SELF.fetch("https://example.com/api/banks", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          id: null,
+          bank_name: "Bank BCA",
+          account_name: "Anda Resto",
+          account_number: "777-888",
+          is_default: false,
+        }),
+      }),
+    ]);
+    expect(delRes.status).toBe(200);
+    expect(createRes.status).toBe(201);
+
+    const remainingBanks = (await (
+      await SELF.fetch("https://example.com/api/banks", {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      })
+    ).json()) as BankAccountRow[];
+    expect(remainingBanks.filter((b) => b.is_default)).toHaveLength(1);
   });
 });

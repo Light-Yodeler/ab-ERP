@@ -498,4 +498,75 @@ describe("auth crypto, sessions, and user routes", () => {
     });
     expect(deletedMeRes.status).toBe(401);
   });
+
+  it("prevents last-admin deletion and silent self-PIN overwrites under concurrent requests", async () => {
+    const admin1Login = await loginAs("admin", "123456");
+
+    // Create a second admin
+    const createAdmin2Res = await SELF.fetch("https://example.com/api/auth/users", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${admin1Login.token}`,
+      },
+      body: JSON.stringify({
+        username: "admin_race",
+        pin: "2468",
+        full_name: "Admin Race",
+        role: "admin",
+      }),
+    });
+    expect(createAdmin2Res.status).toBe(201);
+    const admin2 = (await createAdmin2Res.json()) as UserProfileResponse;
+    const admin2Login = await loginAs("admin_race", "2468");
+
+    // Fire two simultaneous DELETE requests where admin1 deletes admin2 and admin2 deletes admin1
+    const [del1, del2] = await Promise.all([
+      SELF.fetch(`https://example.com/api/auth/users/${admin2.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${admin1Login.token}` },
+      }),
+      SELF.fetch(`https://example.com/api/auth/users/${admin1Login.user.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${admin2Login.token}` },
+      }),
+    ]);
+
+    const statuses = [del1.status, del2.status].sort((a, b) => a - b);
+    expect(statuses[0]).toBe(200);
+    expect([400, 401]).toContain(statuses[1]);
+
+    const adminsLeft = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'"
+    ).first<{ cnt: number }>();
+    expect(adminsLeft?.cnt).toBe(1);
+
+    // Concurrent self-PIN changes with the same current_pin: exactly one succeeds (200), one conflicts (401/409)
+    const staffLogin = await loginAs("staff", "1234");
+    const [pin1, pin2] = await Promise.all([
+      SELF.fetch("https://example.com/api/auth/change-pin", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${staffLogin.token}`,
+        },
+        body: JSON.stringify({ current_pin: "1234", new_pin: "5555" }),
+      }),
+      SELF.fetch("https://example.com/api/auth/change-pin", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${staffLogin.token}`,
+        },
+        body: JSON.stringify({ current_pin: "1234", new_pin: "6666" }),
+      }),
+    ]);
+
+    const pinStatuses = [pin1.status, pin2.status].sort((a, b) => a - b);
+    expect(pinStatuses[0]).toBe(200);
+    expect([401, 409]).toContain(pinStatuses[1]);
+
+    const winningNewPin = pin1.status === 200 ? "5555" : "6666";
+    await loginAs("staff", winningNewPin);
+  });
 });

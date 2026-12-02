@@ -10,7 +10,6 @@ import {
   DEFAULT_SIGNATURE_MODE,
   DEFAULT_SIGNER_NAME,
   DEFAULT_SIGNER_TITLE,
-  deriveActiveStatus,
   nonEmptyOpt,
   normalizeSignatureMode,
   type ComputedInvoice,
@@ -104,7 +103,7 @@ const INVOICE_SELECT_COLUMNS = `
   created_by, created_at, updated_at
 `;
 
-const MAX_AUTO_NUMBER_ATTEMPTS = 5;
+const MAX_AUTO_NUMBER_ATTEMPTS = 15;
 
 const invoiceRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 invoiceRoutes.use("*", requireAuth);
@@ -611,13 +610,24 @@ invoiceRoutes.post("/", async (c) => {
 
   let lastTriedSeq = 0;
   for (let attempt = 0; attempt < MAX_AUTO_NUMBER_ATTEMPTS; attempt += 1) {
-    const computedSeq = await computeNextInvoiceSequence(
+    const candidateSeq = await computeNextInvoiceSequence(
       c.env.DB,
       computed.invoice_type,
       issueYear
     );
-    const seq =
-      attempt === 0 ? computedSeq : Math.max(computedSeq, lastTriedSeq + 1);
+    const floorSeq =
+      attempt === 0 ? candidateSeq : Math.max(candidateSeq, lastTriedSeq + 1);
+    const reserved = await c.env.DB.prepare(
+      `INSERT INTO invoice_sequences (invoice_type, year, last_seq)
+       VALUES (?1, ?2, ?3)
+       ON CONFLICT(invoice_type, year) DO UPDATE
+         SET last_seq = MAX(invoice_sequences.last_seq + 1, excluded.last_seq)
+       RETURNING last_seq`
+    )
+      .bind(computed.invoice_type, issueYear, floorSeq)
+      .first<{ last_seq: number }>();
+
+    const seq = reserved?.last_seq ?? floorSeq;
     lastTriedSeq = seq;
     const autoNo = formatInvoiceNo(
       computed.invoice_type,
@@ -635,7 +645,7 @@ invoiceRoutes.post("/", async (c) => {
           defaults,
           user.username,
           timestamp,
-          { invoiceType: computed.invoice_type, year: issueYear, seq }
+          null
         )
       );
       const created = await getInvoiceByNo(c.env.DB, autoNo);
@@ -748,7 +758,7 @@ invoiceRoutes.put("/:id", async (c) => {
            signer_title = ?25,
            signature_mode = ?26,
            updated_at = ?27
-       WHERE id = ?28`
+       WHERE id = ?28 AND status != 'void'`
     ).bind(
       computed.bill_to,
       computed.bill_to_contact,
@@ -779,16 +789,19 @@ invoiceRoutes.put("/:id", async (c) => {
       updatedAt,
       id
     ),
-    c.env.DB.prepare("DELETE FROM invoice_items WHERE invoice_id = ?1").bind(
-      id
-    ),
+    c.env.DB.prepare(
+      `DELETE FROM invoice_items
+       WHERE invoice_id = ?1
+         AND EXISTS (SELECT 1 FROM invoices WHERE id = ?1 AND status != 'void')`
+    ).bind(id),
   ];
 
   for (const item of computed.items) {
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO invoice_items (invoice_id, sort_order, description, qty, duration, unit_price, line_total)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE EXISTS (SELECT 1 FROM invoices WHERE id = ?1 AND status != 'void')`
       ).bind(
         id,
         item.sort_order,
@@ -801,7 +814,21 @@ invoiceRoutes.put("/:id", async (c) => {
     );
   }
 
-  await c.env.DB.batch(statements);
+  const batchResults = await c.env.DB.batch(statements);
+  if ((batchResults[0]?.meta.changes ?? 0) === 0) {
+    const latest = await c.env.DB.prepare(
+      "SELECT status FROM invoices WHERE id = ?1"
+    )
+      .bind(id)
+      .first<{ status: string }>();
+    if (!latest) {
+      throw new AppError(404, "Data invoice tidak ditemukan.");
+    }
+    throw new AppError(
+      400,
+      "Invoice berstatus VOID tidak dapat diedit. Aktifkan kembali terlebih dahulu oleh Admin."
+    );
+  }
   const updated = await getInvoiceById(c.env.DB, id);
   return c.json(updated);
 });
@@ -814,16 +841,27 @@ invoiceRoutes.patch("/:id/status", requireAdmin, async (c) => {
       ? body.status.trim().toLowerCase()
       : "";
 
-  const existing = await getInvoiceById(c.env.DB, id);
-  let nextStatus: string;
+  const updatedAt = nowWita();
+  let updateRes: D1Result;
   if (rawAction === "void") {
-    nextStatus = "void";
+    updateRes = await c.env.DB.prepare(
+      "UPDATE invoices SET status = 'void', updated_at = ?1 WHERE id = ?2"
+    )
+      .bind(updatedAt, id)
+      .run();
   } else if (rawAction === "activate" || rawAction === "active") {
-    nextStatus = deriveActiveStatus(
-      existing.total_amount,
-      existing.down_payment,
-      existing.balance_due
-    );
+    updateRes = await c.env.DB.prepare(
+      `UPDATE invoices
+       SET status = CASE
+             WHEN total_amount > 0 AND balance_due <= 0 THEN 'paid'
+             WHEN down_payment > 0 THEN 'dp'
+             ELSE 'unpaid'
+           END,
+           updated_at = ?1
+       WHERE id = ?2`
+    )
+      .bind(updatedAt, id)
+      .run();
   } else {
     throw new AppError(
       400,
@@ -831,11 +869,9 @@ invoiceRoutes.patch("/:id/status", requireAdmin, async (c) => {
     );
   }
 
-  await c.env.DB.prepare(
-    "UPDATE invoices SET status = ?1, updated_at = ?2 WHERE id = ?3"
-  )
-    .bind(nextStatus, nowWita(), id)
-    .run();
+  if ((updateRes.meta.changes ?? 0) === 0) {
+    throw new AppError(404, "Data invoice tidak ditemukan.");
+  }
 
   const updated = await getInvoiceById(c.env.DB, id);
   return c.json(updated);
@@ -843,14 +879,17 @@ invoiceRoutes.patch("/:id/status", requireAdmin, async (c) => {
 
 invoiceRoutes.delete("/:id", requireAdmin, async (c) => {
   const id = parsePositiveIntId(c.req.param("id"));
-  await getInvoiceById(c.env.DB, id);
 
-  await c.env.DB.batch([
+  const batchResults = await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM invoice_items WHERE invoice_id = ?1").bind(
       id
     ),
     c.env.DB.prepare("DELETE FROM invoices WHERE id = ?1").bind(id),
   ]);
+
+  if ((batchResults[1]?.meta.changes ?? 0) === 0) {
+    throw new AppError(404, "Data invoice tidak ditemukan.");
+  }
 
   return c.json({ ok: true });
 });

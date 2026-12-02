@@ -2643,6 +2643,7 @@
           showToast(`Gagal membaca data Hold: ${extractErrorMessage(err)}`, 'error');
         }
       } else if (action === 'delete') {
+        if (btn.disabled) return;
         const ok = await appConfirm(
           `Hapus Hold "${hold.bill_to || 'Tanpa Nama'}" (${formatRupiah(hold.total_amount)})?`,
           'Hapus Hold',
@@ -2650,6 +2651,7 @@
           true
         );
         if (!ok) return;
+        btn.disabled = true;
         try {
           await invokeCloud('delete_invoice_hold', { id: hold.id });
           if (state.activeHoldId === hold.id) {
@@ -2660,6 +2662,8 @@
           showToast('Hold dihapus.', 'info');
         } catch (err) {
           showToast(`Gagal menghapus Hold: ${extractErrorMessage(err)}`, 'error');
+        } finally {
+          btn.disabled = false;
         }
       }
     });
@@ -2761,8 +2765,9 @@
     });
 
     $('btn-detail-toggle-status')?.addEventListener('click', async () => {
+      const btn = $('btn-detail-toggle-status');
       const row = state.selectedDetailRow;
-      if (!row) return;
+      if (!row || btn?.disabled) return;
       const nextAction = row.status === 'void' ? 'activate' : 'void';
       const promptMsg = nextAction === 'void'
         ? `Batalkan (VOID) invoice ${row.invoice_no} untuk ${row.bill_to}?`
@@ -2770,6 +2775,7 @@
       if (!(await appConfirm(promptMsg, 'Konfirmasi Status Invoice', nextAction === 'void' ? 'Batalkan' : 'Aktifkan', nextAction === 'void'))) {
         return;
       }
+      if (btn) btn.disabled = true;
       try {
         const updated = await invokeCloud('set_invoice_status', { id: row.id, status: nextAction });
         state.selectedDetailRow = updated;
@@ -2778,15 +2784,19 @@
         showToast(`Status ${updated.invoice_no} diperbarui.`, 'success');
       } catch (err) {
         showToast(extractErrorMessage(err), 'error');
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
 
     $('btn-detail-delete')?.addEventListener('click', async () => {
+      const btn = $('btn-detail-delete');
       const row = state.selectedDetailRow;
-      if (!row) return;
+      if (!row || btn?.disabled) return;
       if (!(await appConfirm(`Hapus permanen invoice ${row.invoice_no}? Tindakan ini tidak dapat dibatalkan.`, 'Hapus Permanen', 'Hapus', true))) {
         return;
       }
+      if (btn) btn.disabled = true;
       try {
         await invokeCloud('delete_invoice', { id: row.id });
         closeDialog($('archive-detail-modal'));
@@ -2794,6 +2804,8 @@
         showToast(`Invoice ${row.invoice_no} dihapus.`, 'info');
       } catch (err) {
         showToast(extractErrorMessage(err), 'error');
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
 
@@ -2895,13 +2907,17 @@
         $('btn-cancel-cat-item')?.classList.remove('hidden');
         $('cat-item-name')?.focus();
       } else if (btn.dataset.catAction === 'delete') {
+        if (btn.disabled) return;
         if (!(await appConfirm(`Hapus item katalog "${item.name}"?`, 'Hapus Item', 'Hapus', true))) return;
+        btn.disabled = true;
         try {
           await invokeCloud('delete_invoice_catalog_item', { id: item.id });
           await loadCatalogAndBanks();
           showToast('Item katalog dihapus.', 'info');
         } catch (err) {
           showToast(extractErrorMessage(err), 'error');
+        } finally {
+          btn.disabled = false;
         }
       }
     });
@@ -2970,6 +2986,8 @@
         $('btn-cancel-bank')?.classList.remove('hidden');
         $('bank-name-input')?.focus();
       } else if (action === 'default') {
+        if (btn.disabled) return;
+        btn.disabled = true;
         try {
           await invokeCloud('save_invoice_bank_account', {
             payload: {
@@ -2984,15 +3002,21 @@
           showToast(`${bank.bank_name} dijadikan rekening utama.`, 'success');
         } catch (err) {
           showToast(extractErrorMessage(err), 'error');
+        } finally {
+          btn.disabled = false;
         }
       } else if (action === 'delete') {
+        if (btn.disabled) return;
         if (!(await appConfirm(`Hapus rekening "${bank.bank_name} - ${bank.account_number}"?`, 'Hapus Rekening', 'Hapus', true))) return;
+        btn.disabled = true;
         try {
           await invokeCloud('delete_invoice_bank_account', { id: bank.id });
           await loadCatalogAndBanks();
           showToast('Rekening bank dihapus.', 'info');
         } catch (err) {
           showToast(extractErrorMessage(err), 'error');
+        } finally {
+          btn.disabled = false;
         }
       }
     });

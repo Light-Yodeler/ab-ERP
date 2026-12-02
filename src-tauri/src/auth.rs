@@ -234,29 +234,31 @@ pub fn delete_user(conn: &Connection, target_user_id: i64, current_user_id: i64)
         return Err("Anda tidak dapat menghapus akun Anda sendiri saat sedang masuk.".to_string());
     }
 
-    let role: String = conn
-        .query_row(
-            "SELECT role FROM users WHERE id = ?1",
+    let affected = conn
+        .execute(
+            "DELETE FROM users
+             WHERE id = ?1
+               AND (
+                 role != 'admin'
+                 OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1
+               )",
             params![target_user_id],
-            |row| row.get(0),
         )
-        .map_err(|_| "Pengguna tidak ditemukan.".to_string())?;
+        .map_err(|e| e.to_string())?;
 
-    if role == "admin" {
-        let admin_count: i64 = conn
+    if affected == 0 {
+        let still_exists = conn
             .query_row(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin'",
-                [],
-                |row| row.get(0),
+                "SELECT id FROM users WHERE id = ?1",
+                params![target_user_id],
+                |row| row.get::<_, i64>(0),
             )
-            .map_err(|e| e.to_string())?;
-        if admin_count <= 1 {
+            .is_ok();
+        if still_exists {
             return Err("Tidak dapat menghapus admin terakhir pada sistem.".to_string());
         }
+        return Err("Pengguna tidak ditemukan.".to_string());
     }
-
-    conn.execute("DELETE FROM users WHERE id = ?1", params![target_user_id])
-        .map_err(|e| e.to_string())?;
 
     Ok(())
 }

@@ -4,6 +4,9 @@ use invoice_core::models::{CloudSettingsResponse, InvoicePreviewInput, InvoiceRe
 use invoice_core::renderer::{default_logo_data_uri, render_invoice_pdf_bytes};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static PDF_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const MAX_IMAGE_UPLOAD_BYTES: usize = 512_000;
 const PNG_MAGIC: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
@@ -126,8 +129,17 @@ pub fn render_pdf_to_temp_file(
         .map_err(|e| format!("Gagal membuat direktori cache PDF: {}", e))?;
 
     let temp_path = shared_dir.join(&file_name);
-    fs::write(&temp_path, &pdf_bytes)
+    let seq = PDF_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let partial_path = shared_dir.join(format!(
+        ".{}.{}.{}.tmp",
+        file_name,
+        std::process::id(),
+        seq
+    ));
+    fs::write(&partial_path, &pdf_bytes)
         .map_err(|e| format!("Gagal menyimpan berkas PDF sementara: {}", e))?;
+    fs::rename(&partial_path, &temp_path)
+        .map_err(|e| format!("Gagal memfinalisasi berkas PDF sementara: {}", e))?;
 
     Ok((temp_path, file_name))
 }

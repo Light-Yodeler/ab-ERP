@@ -413,6 +413,33 @@ export async function buildCloudSettingsResponse(
 }
 
 /**
+ * Builds atomic SQL statements to synchronize the Settings default bank into `invoice_bank_accounts`.
+ */
+export function buildDefaultBankSyncStatements(
+  db: D1Database,
+  bankName: string,
+  accountName: string,
+  accountNumber: string,
+  now: string = nowWita()
+): D1PreparedStatement[] {
+  return [
+    db.prepare("UPDATE invoice_bank_accounts SET is_default = 0"),
+    db
+      .prepare(
+        `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, ?4, ?4)
+         ON CONFLICT(bank_name COLLATE NOCASE, account_number COLLATE NOCASE) DO UPDATE SET
+           bank_name = excluded.bank_name,
+           account_name = excluded.account_name,
+           account_number = excluded.account_number,
+           is_default = 1,
+           updated_at = excluded.updated_at`
+      )
+      .bind(bankName, accountName, accountNumber, now),
+  ];
+}
+
+/**
  * Synchronizes the default bank fields from Settings into `invoice_bank_accounts` atomically.
  */
 export async function upsertDefaultBankFromSettings(
@@ -422,58 +449,9 @@ export async function upsertDefaultBankFromSettings(
   accountNumber: string,
   now: string = nowWita()
 ): Promise<void> {
-  const exactMatch = await db
-    .prepare(
-      `SELECT id FROM invoice_bank_accounts
-       WHERE bank_name = ?1 COLLATE NOCASE AND account_number = ?2 COLLATE NOCASE
-       LIMIT 1`
-    )
-    .bind(bankName, accountNumber)
-    .first<{ id: number }>();
-
-  if (exactMatch) {
-    await db.batch([
-      db.prepare("UPDATE invoice_bank_accounts SET is_default = 0"),
-      db
-        .prepare(
-          `UPDATE invoice_bank_accounts
-           SET bank_name = ?1, account_name = ?2, account_number = ?3, is_default = 1, updated_at = ?4
-           WHERE id = ?5`
-        )
-        .bind(bankName, accountName, accountNumber, now, exactMatch.id),
-    ]);
-    return;
-  }
-
-  const existingDefault = await db
-    .prepare(
-      `SELECT id FROM invoice_bank_accounts
-       ORDER BY is_default DESC, id ASC
-       LIMIT 1`
-    )
-    .first<{ id: number }>();
-
-  if (existingDefault) {
-    await db.batch([
-      db.prepare("UPDATE invoice_bank_accounts SET is_default = 0"),
-      db
-        .prepare(
-          `UPDATE invoice_bank_accounts
-           SET bank_name = ?1, account_name = ?2, account_number = ?3, is_default = 1, updated_at = ?4
-           WHERE id = ?5`
-        )
-        .bind(bankName, accountName, accountNumber, now, existingDefault.id),
-    ]);
-    return;
-  }
-
-  await db
-    .prepare(
-      `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
-       VALUES (?1, ?2, ?3, 1, ?4, ?4)`
-    )
-    .bind(bankName, accountName, accountNumber, now)
-    .run();
+  await db.batch(
+    buildDefaultBankSyncStatements(db, bankName, accountName, accountNumber, now)
+  );
 }
 
 function parseHoldPayload(body: Record<string, unknown>) {
@@ -781,29 +759,37 @@ banksRoutes.post("/", async (c) => {
     requestedDefault = body.is_default;
   }
 
-  const countRow = await c.env.DB.prepare(
-    "SELECT COUNT(*) AS cnt FROM invoice_bank_accounts"
-  ).first<{ cnt: number }>();
-  const totalRows = countRow?.cnt ?? 0;
-  const makeDefault = requestedDefault || totalRows === 0;
   const now = nowWita();
 
-  if (id !== null) {
-    const existingById = await c.env.DB.prepare(
-      "SELECT id FROM invoice_bank_accounts WHERE id = ?1"
-    )
-      .bind(id)
-      .first<{ id: number }>();
-    if (!existingById) {
-      throw new AppError(404, "Rekening bank yang akan diubah tidak ditemukan.");
-    }
+  const buildActiveDefaultSettingsSyncStatements = (): D1PreparedStatement[] =>
+    (
+      [
+        ["invBankName", "bank_name"],
+        ["invBankAccountName", "account_name"],
+        ["invBankAccountNumber", "account_number"],
+      ] as const
+    ).map(([settingKey, column]) =>
+      c.env.DB.prepare(
+        `INSERT INTO invoice_settings (key, value)
+         SELECT ?1, ${column}
+         FROM invoice_bank_accounts
+         WHERE is_default != 0
+         ORDER BY id ASC
+         LIMIT 1
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      ).bind(settingKey)
+    );
 
+  if (id !== null) {
     const stmts: D1PreparedStatement[] = [];
-    if (makeDefault) {
+    if (requestedDefault) {
       stmts.push(
-        c.env.DB.prepare("UPDATE invoice_bank_accounts SET is_default = 0")
+        c.env.DB.prepare(
+          "UPDATE invoice_bank_accounts SET is_default = 0 WHERE EXISTS (SELECT 1 FROM invoice_bank_accounts WHERE id = ?1)"
+        ).bind(id)
       );
     }
+    const updateIdx = stmts.length;
     stmts.push(
       c.env.DB.prepare(
         `UPDATE invoice_bank_accounts
@@ -813,23 +799,30 @@ banksRoutes.post("/", async (c) => {
         bankName,
         accountName,
         accountNumber,
-        makeDefault ? 1 : 0,
+        requestedDefault ? 1 : 0,
         now,
         id
       )
     );
-    if (makeDefault) {
+    if (!requestedDefault) {
       stmts.push(
-        ...buildSettingsUpsertStatements(c.env.DB, [
-          ["invBankName", bankName],
-          ["invBankAccountName", accountName],
-          ["invBankAccountNumber", accountNumber],
-        ])
+        c.env.DB.prepare(
+          `UPDATE invoice_bank_accounts
+           SET is_default = 1, updated_at = ?1
+           WHERE id = (
+             SELECT id FROM invoice_bank_accounts
+             WHERE NOT EXISTS (SELECT 1 FROM invoice_bank_accounts WHERE is_default != 0)
+             ORDER BY CASE WHEN id = ?2 THEN 1 ELSE 0 END ASC, id ASC
+             LIMIT 1
+           )`
+        ).bind(now, id)
       );
     }
+    stmts.push(...buildActiveDefaultSettingsSyncStatements());
 
+    let batchResults: D1Result[];
     try {
-      await c.env.DB.batch(stmts);
+      batchResults = await c.env.DB.batch(stmts);
     } catch (err) {
       if (isUniqueError(err)) {
         throw new AppError(
@@ -838,6 +831,10 @@ banksRoutes.post("/", async (c) => {
         );
       }
       throw err;
+    }
+
+    if ((batchResults[updateIdx]?.meta.changes ?? 0) === 0) {
+      throw new AppError(404, "Rekening bank yang akan diubah tidak ditemukan.");
     }
 
     const updated = await c.env.DB.prepare(
@@ -853,34 +850,45 @@ banksRoutes.post("/", async (c) => {
   }
 
   const stmts: D1PreparedStatement[] = [];
-  if (makeDefault) {
+  if (requestedDefault) {
     stmts.push(
       c.env.DB.prepare("UPDATE invoice_bank_accounts SET is_default = 0")
     );
-  }
-
-  stmts.push(
-    c.env.DB.prepare(
-      `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-       ON CONFLICT(bank_name COLLATE NOCASE, account_number COLLATE NOCASE) DO UPDATE SET
-         bank_name = excluded.bank_name,
-         account_name = excluded.account_name,
-         account_number = excluded.account_number,
-         is_default = excluded.is_default,
-         updated_at = excluded.updated_at`
-    ).bind(bankName, accountName, accountNumber, makeDefault ? 1 : 0, now)
-  );
-
-  if (makeDefault) {
     stmts.push(
-      ...buildSettingsUpsertStatements(c.env.DB, [
-        ["invBankName", bankName],
-        ["invBankAccountName", accountName],
-        ["invBankAccountNumber", accountNumber],
-      ])
+      c.env.DB.prepare(
+        `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, ?4, ?4)
+         ON CONFLICT(bank_name COLLATE NOCASE, account_number COLLATE NOCASE) DO UPDATE SET
+           bank_name = excluded.bank_name,
+           account_name = excluded.account_name,
+           account_number = excluded.account_number,
+           is_default = 1,
+           updated_at = excluded.updated_at`
+      ).bind(bankName, accountName, accountNumber, now)
+    );
+  } else {
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
+         VALUES (
+           ?1,
+           ?2,
+           ?3,
+           CASE WHEN EXISTS (SELECT 1 FROM invoice_bank_accounts WHERE is_default != 0) THEN 0 ELSE 1 END,
+           ?4,
+           ?4
+         )
+         ON CONFLICT(bank_name COLLATE NOCASE, account_number COLLATE NOCASE) DO UPDATE SET
+           bank_name = excluded.bank_name,
+           account_name = excluded.account_name,
+           account_number = excluded.account_number,
+           is_default = CASE WHEN invoice_bank_accounts.is_default != 0 THEN 1 ELSE 0 END,
+           updated_at = excluded.updated_at`
+      ).bind(bankName, accountName, accountNumber, now)
     );
   }
+
+  stmts.push(...buildActiveDefaultSettingsSyncStatements());
 
   try {
     await c.env.DB.batch(stmts);
@@ -915,47 +923,46 @@ banksRoutes.delete("/:id", async (c) => {
     "ID rekening bank tidak valid."
   );
 
-  const existing = await c.env.DB.prepare(
-    "SELECT is_default FROM invoice_bank_accounts WHERE id = ?1"
+  const delRes = await c.env.DB.prepare(
+    "DELETE FROM invoice_bank_accounts WHERE id = ?1"
   )
-    .bind(id)
-    .first<{ is_default: number }>();
-
-  if (!existing) {
-    throw new AppError(404, "Rekening bank tidak ditemukan.");
-  }
-
-  await c.env.DB.prepare("DELETE FROM invoice_bank_accounts WHERE id = ?1")
     .bind(id)
     .run();
 
-  if (existing.is_default !== 0) {
-    const nextDefault = await c.env.DB.prepare(
-      `SELECT id, bank_name, account_name, account_number
-       FROM invoice_bank_accounts
-       ORDER BY is_default DESC, id ASC
-       LIMIT 1`
-    ).first<{
-      id: number;
-      bank_name: string;
-      account_name: string;
-      account_number: string;
-    }>();
-
-    if (nextDefault) {
-      const now = nowWita();
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          "UPDATE invoice_bank_accounts SET is_default = 1, updated_at = ?1 WHERE id = ?2"
-        ).bind(now, nextDefault.id),
-        ...buildSettingsUpsertStatements(c.env.DB, [
-          ["invBankName", nextDefault.bank_name],
-          ["invBankAccountName", nextDefault.account_name],
-          ["invBankAccountNumber", nextDefault.account_number],
-        ]),
-      ]);
-    }
+  if ((delRes.meta.changes ?? 0) === 0) {
+    throw new AppError(404, "Rekening bank tidak ditemukan.");
   }
+
+  const now = nowWita();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE invoice_bank_accounts
+       SET is_default = 1, updated_at = ?1
+       WHERE id = (
+         SELECT id FROM invoice_bank_accounts
+         WHERE NOT EXISTS (SELECT 1 FROM invoice_bank_accounts WHERE is_default != 0)
+         ORDER BY id ASC
+         LIMIT 1
+       )`
+    ).bind(now),
+    ...(
+      [
+        ["invBankName", "bank_name"],
+        ["invBankAccountName", "account_name"],
+        ["invBankAccountNumber", "account_number"],
+      ] as const
+    ).map(([settingKey, column]) =>
+      c.env.DB.prepare(
+        `INSERT INTO invoice_settings (key, value)
+         SELECT ?1, ${column}
+         FROM invoice_bank_accounts
+         WHERE is_default != 0
+         ORDER BY id ASC
+         LIMIT 1
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      ).bind(settingKey)
+    ),
+  ]);
 
   return c.json({ ok: true });
 });
@@ -1045,8 +1052,9 @@ settingsRoutes.put("/", requireAdmin, async (c) => {
       ? body.issued_city.trim()
       : DEFAULT_ISSUED_CITY;
 
-  await c.env.DB.batch(
-    buildSettingsUpsertStatements(c.env.DB, [
+  const now = nowWita();
+  await c.env.DB.batch([
+    ...buildSettingsUpsertStatements(c.env.DB, [
       ["businessName", businessName],
       ["businessAddress", businessAddress],
       ["contactNumber", contactNumber],
@@ -1059,15 +1067,15 @@ settingsRoutes.put("/", requireAdmin, async (c) => {
       ["invSignerName", signerName],
       ["invSignerTitle", signerTitle],
       ["invSignatureMode", signatureMode],
-    ])
-  );
-
-  await upsertDefaultBankFromSettings(
-    c.env.DB,
-    bankName,
-    bankAccountName,
-    bankAccountNumber
-  );
+    ]),
+    ...buildDefaultBankSyncStatements(
+      c.env.DB,
+      bankName,
+      bankAccountName,
+      bankAccountNumber,
+      now
+    ),
+  ]);
 
   const updated = await buildCloudSettingsResponse(c.env.DB);
   return c.json(updated);

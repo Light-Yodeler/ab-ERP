@@ -154,8 +154,16 @@ fn clear_cloud_session(state: &AppState) {
 }
 
 fn clear_cloud_session_if_unauthorized(state: &AppState, client: &InvoiceCloudClient) {
-    if client.last_http_status() == Some(401) {
-        clear_cloud_session(state);
+    if client.last_http_status() != Some(401) {
+        return;
+    }
+    let Some(used_token) = client.token() else {
+        return;
+    };
+    if let Ok(mut guard) = state.cloud_session.lock() {
+        if guard.token.as_deref() == Some(used_token) {
+            *guard = CloudSessionState::default();
+        }
     }
 }
 
@@ -170,6 +178,7 @@ pub fn auth_login_inner(
         let settings = db::get_settings(&conn)?;
         (profile, settings)
     };
+    let login_user_id = profile.id;
     {
         let mut current_user = state.current_user.lock().map_err(|e| e.to_string())?;
         *current_user = Some(profile.clone());
@@ -181,10 +190,13 @@ pub fn auth_login_inner(
         if !cloud_url.is_empty() {
             if let Ok(mut client) = InvoiceCloudClient::new(cloud_url, None) {
                 if let Ok(resp) = client.login(username.trim(), pin) {
-                    if let Ok(mut guard) = state.cloud_session.lock() {
-                        guard.token = Some(resp.token);
-                        guard.user = Some(resp.user);
-                        guard.cached_settings = None;
+                    let cur_guard = state.current_user.lock().map_err(|e| e.to_string())?;
+                    if cur_guard.as_ref().map(|u| u.id) == Some(login_user_id) {
+                        if let Ok(mut guard) = state.cloud_session.lock() {
+                            guard.token = Some(resp.token);
+                            guard.user = Some(resp.user);
+                            guard.cached_settings = None;
+                        }
                     }
                 }
             }
@@ -1122,7 +1134,10 @@ fn load_cloud_mode(state: &AppState) -> Result<(bool, String), String> {
     ))
 }
 
-fn run_cloud_authed<T, F>(state: &AppState, op: F) -> Result<T, String>
+fn run_cloud_authed_with_token<T, F>(
+    state: &AppState,
+    op: F,
+) -> Result<(T, Option<String>), String>
 where
     F: FnOnce(&InvoiceCloudClient) -> Result<T, String>,
 {
@@ -1142,9 +1157,9 @@ where
     if token.is_none() {
         return Err("Sesi Cloud belum masuk. Silakan login Cloud terlebih dahulu.".to_string());
     }
-    let client = InvoiceCloudClient::new(cloud_url, token)?;
+    let client = InvoiceCloudClient::new(cloud_url, token.clone())?;
     match op(&client) {
-        Ok(val) => Ok(val),
+        Ok(val) => Ok((val, token)),
         Err(err) => {
             clear_cloud_session_if_unauthorized(state, &client);
             Err(err)
@@ -1152,15 +1167,31 @@ where
     }
 }
 
-fn cache_cloud_settings(state: &AppState, settings: &CloudSettingsResponse) {
+fn run_cloud_authed<T, F>(state: &AppState, op: F) -> Result<T, String>
+where
+    F: FnOnce(&InvoiceCloudClient) -> Result<T, String>,
+{
+    run_cloud_authed_with_token(state, op).map(|(val, _)| val)
+}
+
+fn cache_cloud_settings_if_token_matches(
+    state: &AppState,
+    expected_token: Option<&str>,
+    settings: &CloudSettingsResponse,
+) {
+    let Some(tok) = expected_token else {
+        return;
+    };
     if let Ok(mut guard) = state.cloud_session.lock() {
-        guard.cached_settings = Some(settings.clone());
+        if guard.token.as_deref() == Some(tok) {
+            guard.cached_settings = Some(settings.clone());
+        }
     }
 }
 
 fn fetch_and_cache_cloud_settings(state: &AppState) -> Result<CloudSettingsResponse, String> {
-    let settings = run_cloud_authed(state, |client| client.get_settings())?;
-    cache_cloud_settings(state, &settings);
+    let (settings, used_token) = run_cloud_authed_with_token(state, |client| client.get_settings())?;
+    cache_cloud_settings_if_token_matches(state, used_token.as_deref(), &settings);
     Ok(settings)
 }
 
@@ -1790,8 +1821,9 @@ pub fn update_invoice_cloud_settings_inner(
         signature_mode: clean_mode,
     };
 
-    let updated = run_cloud_authed(state, |client| client.update_settings(&normalized))?;
-    cache_cloud_settings(state, &updated);
+    let (updated, used_token) =
+        run_cloud_authed_with_token(state, |client| client.update_settings(&normalized))?;
+    cache_cloud_settings_if_token_matches(state, used_token.as_deref(), &updated);
     Ok(updated)
 }
 
@@ -1803,9 +1835,10 @@ pub fn upload_invoice_cloud_asset_file_inner(
     require_admin_state(state)?;
     let clean_kind = validate_asset_kind(kind)?;
     let (mime_type, data_b64) = validate_cloud_image_file(path)?;
-    let updated =
-        run_cloud_authed(state, |client| client.upload_asset(clean_kind, mime_type, &data_b64))?;
-    cache_cloud_settings(state, &updated);
+    let (updated, used_token) = run_cloud_authed_with_token(state, |client| {
+        client.upload_asset(clean_kind, mime_type, &data_b64)
+    })?;
+    cache_cloud_settings_if_token_matches(state, used_token.as_deref(), &updated);
     Ok(updated)
 }
 
@@ -1815,8 +1848,9 @@ pub fn clear_invoice_cloud_asset_inner(
 ) -> Result<CloudSettingsResponse, String> {
     require_admin_state(state)?;
     let clean_kind = validate_asset_kind(kind)?;
-    let updated = run_cloud_authed(state, |client| client.delete_asset(clean_kind))?;
-    cache_cloud_settings(state, &updated);
+    let (updated, used_token) =
+        run_cloud_authed_with_token(state, |client| client.delete_asset(clean_kind))?;
+    cache_cloud_settings_if_token_matches(state, used_token.as_deref(), &updated);
     Ok(updated)
 }
 
@@ -1845,13 +1879,13 @@ pub fn invoice_cloud_change_pin_inner(
     new_pin: &str,
 ) -> Result<(), String> {
     require_authenticated_state(state)?;
-    let (active_cloud_user, cloud_url) = {
+    let (active_cloud_user, pre_token, cloud_url) = {
         let (_, url) = load_cloud_mode(state)?;
         let guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
-        (guard.user.clone(), url)
+        (guard.user.clone(), guard.token.clone(), url)
     };
 
-    run_cloud_authed(state, |client| {
+    let ((), used_token) = run_cloud_authed_with_token(state, |client| {
         client.change_pin(target_user_id, current_pin, new_pin)
     })?;
 
@@ -1863,16 +1897,19 @@ pub fn invoice_cloud_change_pin_inner(
 
     if is_self_change {
         if let Some(u) = active_cloud_user {
+            let expected_tok = used_token.or(pre_token);
             let reauth = InvoiceCloudClient::new(cloud_url, None)
                 .and_then(|mut c| c.login(&u.username, new_pin));
-            match reauth {
-                Ok(login_resp) => {
-                    let mut guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
-                    guard.token = Some(login_resp.token);
-                    guard.user = Some(login_resp.user);
-                }
-                Err(_) => {
-                    clear_cloud_session(state);
+            let mut guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
+            if guard.token.as_deref() == expected_tok.as_deref() {
+                match reauth {
+                    Ok(login_resp) => {
+                        guard.token = Some(login_resp.token);
+                        guard.user = Some(login_resp.user);
+                    }
+                    Err(_) => {
+                        *guard = CloudSessionState::default();
+                    }
                 }
             }
         }

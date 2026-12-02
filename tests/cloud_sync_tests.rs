@@ -937,3 +937,80 @@ fn test_mode_cloud_svg_preview_uses_cached_settings_and_cloud_users_crud() {
 
     let _ = std::fs::remove_dir_all(root_dir);
 }
+
+#[test]
+fn test_stale_401_does_not_wipe_newer_cloud_session_token() {
+    let (state, root_dir) = setup_app_state();
+
+    // Server holds first request until we swap session token to "fresh-new-token", then returns 401
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{}", addr);
+
+    let (arrived_tx, arrived_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        let _ = arrived_tx.send(());
+        let _ = release_rx.recv();
+        let body = r#"{"error":"Old token expired"}"#;
+        let resp = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    });
+
+    {
+        let conn = state.db.lock().unwrap();
+        let profile = excel_subset_lib::auth::authenticate(&conn, "admin", "123456").unwrap();
+        *state.current_user.lock().unwrap() = Some(profile);
+    }
+    configure_invoice_cloud_inner(&state, true, &url).unwrap();
+    {
+        let mut sess = state.cloud_session.lock().unwrap();
+        sess.token = Some("stale-old-token".to_string());
+        sess.user = Some(CloudUserProfile {
+            id: 1,
+            username: "admin".to_string(),
+            full_name: "Admin".to_string(),
+            role: "admin".to_string(),
+            created_at: None,
+            last_login: None,
+        });
+    }
+
+    let state_arc = std::sync::Arc::new(state);
+    let worker_state = std::sync::Arc::clone(&state_arc);
+    let req_thread = thread::spawn(move || {
+        get_invoices_inner(&worker_state, None, None, None, None, Some(1), Some(25))
+    });
+
+    arrived_rx.recv().unwrap();
+    {
+        let mut sess = state_arc.cloud_session.lock().unwrap();
+        sess.token = Some("fresh-new-token".to_string());
+    }
+    release_tx.send(()).unwrap();
+
+    let err = req_thread.join().unwrap().expect_err("stale 401 must fail request");
+    assert!(err.contains("expired") || err.contains("401"));
+
+    // Newer session token MUST survive intact!
+    let live_token = state_arc.cloud_session.lock().unwrap().token.clone();
+    assert_eq!(live_token.as_deref(), Some("fresh-new-token"));
+
+    handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(root_dir);
+}

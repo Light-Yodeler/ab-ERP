@@ -12,21 +12,32 @@ use invoice_core::renderer::render_invoice_svg;
 use std::path::{Path, PathBuf};
 use tauri::State;
 
-fn run_authed<T, F>(state: &AndroidAppState, op: F) -> Result<T, String>
+fn run_authed_with_token<T, F>(
+    state: &AndroidAppState,
+    op: F,
+) -> Result<(T, Option<String>), String>
 where
     F: FnOnce(&InvoiceCloudClient) -> Result<T, String>,
 {
     let client = state.client()?;
-    if client.token().is_none() {
+    let used_token = client.token().map(|s| s.to_string());
+    if used_token.is_none() {
         return Err("Sesi Cloud belum masuk. Silakan login terlebih dahulu.".to_string());
     }
     match op(&client) {
-        Ok(val) => Ok(val),
+        Ok(val) => Ok((val, used_token)),
         Err(err) => {
             state.clear_session_if_unauthorized(&client);
             Err(err)
         }
     }
+}
+
+fn run_authed<T, F>(state: &AndroidAppState, op: F) -> Result<T, String>
+where
+    F: FnOnce(&InvoiceCloudClient) -> Result<T, String>,
+{
+    run_authed_with_token(state, op).map(|(val, _)| val)
 }
 
 fn ensure_settings(state: &AndroidAppState) -> Result<CloudSettingsResponse, String> {
@@ -75,22 +86,14 @@ pub fn cloud_login_inner(
 
     let base_url = state.client()?.base_url().to_string();
     let mut client = InvoiceCloudClient::new(base_url, None)?;
-    let resp = match client.login(clean_user, pin) {
-        Ok(r) => r,
-        Err(err) => {
-            state.clear_session_if_unauthorized(&client);
-            return Err(err);
-        }
-    };
+    let resp = client.login(clean_user, pin)?;
 
     state.save_session_token(Some(resp.token))?;
-    state.set_cached_settings(None);
     Ok(resp.user)
 }
 
 pub fn cloud_logout_inner(state: &AndroidAppState) -> Result<(), String> {
     state.save_session_token(None)?;
-    state.set_cached_settings(None);
     Ok(())
 }
 
@@ -462,8 +465,8 @@ pub fn delete_invoice_bank_account(
 pub fn get_invoice_settings_inner(
     state: &AndroidAppState,
 ) -> Result<CloudSettingsResponse, String> {
-    let settings = run_authed(state, |client| client.get_settings())?;
-    state.set_cached_settings(Some(settings.clone()));
+    let (settings, used_token) = run_authed_with_token(state, |client| client.get_settings())?;
+    state.set_cached_settings_if_token_matches(used_token.as_deref(), settings.clone());
     Ok(settings)
 }
 
@@ -471,8 +474,9 @@ pub fn update_invoice_settings_inner(
     state: &AndroidAppState,
     payload: &UpdateInvoiceSettingsInput,
 ) -> Result<CloudSettingsResponse, String> {
-    let settings = run_authed(state, |client| client.update_settings(payload))?;
-    state.set_cached_settings(Some(settings.clone()));
+    let (settings, used_token) =
+        run_authed_with_token(state, |client| client.update_settings(payload))?;
+    state.set_cached_settings_if_token_matches(used_token.as_deref(), settings.clone());
     Ok(settings)
 }
 
@@ -487,10 +491,10 @@ pub fn upload_invoice_asset_inner(
         _ => return Err("Jenis aset harus 'logo' atau 'signature'.".to_string()),
     };
     let (mime_type, clean_b64) = pdf_bridge::validate_image_upload(data_base64)?;
-    let settings = run_authed(state, |client| {
+    let (settings, used_token) = run_authed_with_token(state, |client| {
         client.upload_asset(clean_kind, mime_type, &clean_b64)
     })?;
-    state.set_cached_settings(Some(settings.clone()));
+    state.set_cached_settings_if_token_matches(used_token.as_deref(), settings.clone());
     Ok(settings)
 }
 
@@ -498,8 +502,8 @@ pub fn clear_invoice_asset_inner(
     state: &AndroidAppState,
     kind: &str,
 ) -> Result<CloudSettingsResponse, String> {
-    let settings = run_authed(state, |client| client.delete_asset(kind))?;
-    state.set_cached_settings(Some(settings.clone()));
+    let (settings, used_token) = run_authed_with_token(state, |client| client.delete_asset(kind))?;
+    state.set_cached_settings_if_token_matches(used_token.as_deref(), settings.clone());
     Ok(settings)
 }
 

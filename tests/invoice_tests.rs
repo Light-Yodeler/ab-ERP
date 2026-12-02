@@ -662,5 +662,36 @@ fn test_invoice_holds_catalog_items_and_bank_accounts_crud() {
     db::delete_invoice_hold(&conn, hold.id).unwrap();
     assert!(db::get_invoice_holds(&conn).unwrap().is_empty());
 
+    // 5. Transaction rollback on save_invoice_bank_account failure preserves existing default
+    db::save_invoice_bank_account(
+        &conn,
+        &InvoiceBankAccountInput {
+            id: None,
+            bank_name: "Bank Mandiri".to_string(),
+            account_name: "Anda Villa".to_string(),
+            account_number: "999-000-111".to_string(),
+            is_default: false,
+        },
+    )
+    .unwrap();
+    let dup_err = db::save_invoice_bank_account(
+        &conn,
+        &InvoiceBankAccountInput {
+            id: None,
+            bank_name: "bank mandiri".to_string(),
+            account_name: "Dup".to_string(),
+            account_number: "999-000-111".to_string(),
+            is_default: true,
+        },
+    )
+    .expect_err("duplicate bank with is_default=true must fail");
+    assert!(dup_err.contains("sudah terdaftar"));
+
+    let banks_after_err = db::get_invoice_bank_accounts(&conn).unwrap();
+    assert!(
+        banks_after_err.iter().any(|b| b.is_default),
+        "transaction rollback must preserve the previous default bank"
+    );
+
     let _ = std::fs::remove_dir_all(dir);
 }

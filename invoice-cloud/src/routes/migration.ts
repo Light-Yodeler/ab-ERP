@@ -71,11 +71,14 @@ async function parseJsonObject(c: Context): Promise<Record<string, unknown>> {
 async function executeInBatches(
   db: D1Database,
   statements: D1PreparedStatement[]
-): Promise<void> {
+): Promise<D1Result[]> {
+  const results: D1Result[] = [];
   for (let i = 0; i < statements.length; i += BATCH_CHUNK_SIZE) {
     const chunk = statements.slice(i, i + BATCH_CHUNK_SIZE);
-    await db.batch(chunk);
+    const batchResults = await db.batch(chunk);
+    results.push(...batchResults);
   }
+  return results;
 }
 
 function addWarning(
@@ -120,15 +123,6 @@ async function importUsers(
     return;
   }
 
-  const existingResult = await db
-    .prepare("SELECT id, username FROM users")
-    .all<{ id: number; username: string }>();
-
-  const existingByLower = new Map<string, number>();
-  for (const row of existingResult.results) {
-    existingByLower.set(row.username.toLowerCase(), row.id);
-  }
-
   for (const raw of rawUsers) {
     if (!isPlainRecord(raw)) {
       addWarning(report, "users", "Baris pengguna tidak valid dan dilewati.");
@@ -162,39 +156,38 @@ async function importUsers(
       continue;
     }
 
-    const lowerUsername = username.toLowerCase();
-    const existingId = existingByLower.get(lowerUsername);
-    if (existingId !== undefined) {
-      if (!overwriteUsers) {
-        report.skipped.users += 1;
-        continue;
-      }
-
-      await db
-        .prepare(
-          `UPDATE users
-           SET pin_hash = ?1, salt = ?2, full_name = ?3, role = ?4, token_version = token_version + 1
-           WHERE id = ?5`
-        )
-        .bind(pinHash, salt, fullName, role, existingId)
-        .run();
-      report.inserted.users += 1;
-      continue;
-    }
-
     const createdAt = nonEmptyOpt(raw.created_at) ?? now;
     const lastLogin = nonEmptyOpt(raw.last_login);
 
-    const insertRes = await db
-      .prepare(
-        `INSERT INTO users (username, pin_hash, salt, full_name, role, token_version, created_at, last_login)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)`
-      )
-      .bind(username, pinHash, salt, fullName, role, createdAt, lastLogin)
-      .run();
-
-    existingByLower.set(lowerUsername, Number(insertRes.meta.last_row_id));
-    report.inserted.users += 1;
+    if (overwriteUsers) {
+      await db
+        .prepare(
+          `INSERT INTO users (username, pin_hash, salt, full_name, role, token_version, created_at, last_login)
+           VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)
+           ON CONFLICT(username) DO UPDATE SET
+             pin_hash = excluded.pin_hash,
+             salt = excluded.salt,
+             full_name = excluded.full_name,
+             role = excluded.role,
+             token_version = users.token_version + 1`
+        )
+        .bind(username, pinHash, salt, fullName, role, createdAt, lastLogin)
+        .run();
+      report.inserted.users += 1;
+    } else {
+      const insertRes = await db
+        .prepare(
+          `INSERT OR IGNORE INTO users (username, pin_hash, salt, full_name, role, token_version, created_at, last_login)
+           VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)`
+        )
+        .bind(username, pinHash, salt, fullName, role, createdAt, lastLogin)
+        .run();
+      if ((insertRes.meta.changes ?? 0) > 0) {
+        report.inserted.users += 1;
+      } else {
+        report.skipped.users += 1;
+      }
+    }
   }
 }
 
@@ -213,11 +206,6 @@ async function importSettings(
     return;
   }
 
-  const existingResult = await db
-    .prepare("SELECT key FROM invoice_settings")
-    .all<{ key: string }>();
-  const existingKeys = new Set(existingResult.results.map((r) => r.key));
-
   const statements: D1PreparedStatement[] = [];
   for (const [rawKey, rawValue] of entries) {
     const key = rawKey.trim();
@@ -231,25 +219,36 @@ async function importSettings(
       continue;
     }
 
-    if (existingKeys.has(key) && !overwriteSettings) {
-      report.skipped.settings += 1;
-      continue;
+    if (overwriteSettings) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO invoice_settings (key, value)
+             VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+          )
+          .bind(key, rawValue)
+      );
+    } else {
+      statements.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO invoice_settings (key, value)
+             VALUES (?1, ?2)`
+          )
+          .bind(key, rawValue)
+      );
     }
-
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO invoice_settings (key, value)
-           VALUES (?1, ?2)
-           ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-        )
-        .bind(key, rawValue)
-    );
-    existingKeys.add(key);
-    report.inserted.settings += 1;
   }
 
-  await executeInBatches(db, statements);
+  const results = await executeInBatches(db, statements);
+  for (const res of results) {
+    if ((res.meta.changes ?? 0) > 0) {
+      report.inserted.settings += 1;
+    } else {
+      report.skipped.settings += 1;
+    }
+  }
 }
 
 async function importAssets(
@@ -262,13 +261,6 @@ async function importAssets(
   if (!Array.isArray(rawAssets) || rawAssets.length === 0) {
     return;
   }
-
-  const existingResult = await db
-    .prepare("SELECT asset_key FROM invoice_assets")
-    .all<{ asset_key: string }>();
-  const existingAssets = new Set(
-    existingResult.results.map((r) => r.asset_key)
-  );
 
   for (const raw of rawAssets) {
     if (!isPlainRecord(raw)) {
@@ -297,30 +289,43 @@ async function importAssets(
       continue;
     }
 
-    if (existingAssets.has(validated.asset_key) && !overwriteAssets) {
-      report.skipped.assets += 1;
-      continue;
+    if (overwriteAssets) {
+      await db
+        .prepare(
+          `INSERT INTO invoice_assets (asset_key, mime_type, data_base64, updated_at)
+           VALUES (?1, ?2, ?3, ?4)
+           ON CONFLICT(asset_key) DO UPDATE SET
+             mime_type = excluded.mime_type,
+             data_base64 = excluded.data_base64,
+             updated_at = excluded.updated_at`
+        )
+        .bind(
+          validated.asset_key,
+          validated.mime_type,
+          validated.data_base64,
+          now
+        )
+        .run();
+      report.inserted.assets += 1;
+    } else {
+      const insertRes = await db
+        .prepare(
+          `INSERT OR IGNORE INTO invoice_assets (asset_key, mime_type, data_base64, updated_at)
+           VALUES (?1, ?2, ?3, ?4)`
+        )
+        .bind(
+          validated.asset_key,
+          validated.mime_type,
+          validated.data_base64,
+          now
+        )
+        .run();
+      if ((insertRes.meta.changes ?? 0) > 0) {
+        report.inserted.assets += 1;
+      } else {
+        report.skipped.assets += 1;
+      }
     }
-
-    await db
-      .prepare(
-        `INSERT INTO invoice_assets (asset_key, mime_type, data_base64, updated_at)
-         VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(asset_key) DO UPDATE SET
-           mime_type = excluded.mime_type,
-           data_base64 = excluded.data_base64,
-           updated_at = excluded.updated_at`
-      )
-      .bind(
-        validated.asset_key,
-        validated.mime_type,
-        validated.data_base64,
-        now
-      )
-      .run();
-
-    existingAssets.add(validated.asset_key);
-    report.inserted.assets += 1;
   }
 }
 
@@ -333,15 +338,6 @@ async function importCatalogItems(
   if (!Array.isArray(rawItems) || rawItems.length === 0) {
     return;
   }
-
-  const existingResult = await db
-    .prepare("SELECT item_type, name FROM invoice_catalog_items")
-    .all<{ item_type: string; name: string }>();
-  const existingKeys = new Set(
-    existingResult.results.map(
-      (r) => `${r.item_type}:${r.name.toLowerCase()}`
-    )
-  );
 
   const statements: D1PreparedStatement[] = [];
   for (const raw of rawItems) {
@@ -383,25 +379,24 @@ async function importCatalogItems(
       continue;
     }
 
-    const key = `${itemType}:${name.toLowerCase()}`;
-    if (existingKeys.has(key)) {
-      report.skipped.catalog_items += 1;
-      continue;
-    }
-
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_catalog_items (item_type, name, unit_price, created_at, updated_at)
+          `INSERT OR IGNORE INTO invoice_catalog_items (item_type, name, unit_price, created_at, updated_at)
            VALUES (?1, ?2, ?3, ?4, ?4)`
         )
         .bind(itemType, name, Math.round(unitPrice), now)
     );
-    existingKeys.add(key);
-    report.inserted.catalog_items += 1;
   }
 
-  await executeInBatches(db, statements);
+  const results = await executeInBatches(db, statements);
+  for (const res of results) {
+    if ((res.meta.changes ?? 0) > 0) {
+      report.inserted.catalog_items += 1;
+    } else {
+      report.skipped.catalog_items += 1;
+    }
+  }
 }
 
 async function importBankAccounts(
@@ -412,21 +407,6 @@ async function importBankAccounts(
 ): Promise<void> {
   if (!Array.isArray(rawBanks) || rawBanks.length === 0) {
     return;
-  }
-
-  const existingResult = await db
-    .prepare("SELECT bank_name, account_number, is_default FROM invoice_bank_accounts")
-    .all<{ bank_name: string; account_number: string; is_default: number }>();
-
-  const existingKeys = new Set<string>();
-  let hasDefaultBank = false;
-  for (const row of existingResult.results) {
-    existingKeys.add(
-      `${row.bank_name.toLowerCase()}\0${row.account_number.toLowerCase()}`
-    );
-    if (row.is_default !== 0) {
-      hasDefaultBank = true;
-    }
   }
 
   const statements: D1PreparedStatement[] = [];
@@ -458,30 +438,32 @@ async function importBankAccounts(
       continue;
     }
 
-    const key = `${bankName.toLowerCase()}\0${accountNumber.toLowerCase()}`;
-    if (existingKeys.has(key)) {
-      report.skipped.bank_accounts += 1;
-      continue;
-    }
-
-    const isDefault = !hasDefaultBank && raw.is_default === true ? 1 : 0;
-    if (isDefault === 1) {
-      hasDefaultBank = true;
-    }
-
+    const wantDefault = raw.is_default === true ? 1 : 0;
     statements.push(
       db
         .prepare(
-          `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?5)`
+          `INSERT OR IGNORE INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
+           VALUES (
+             ?1,
+             ?2,
+             ?3,
+             CASE WHEN ?4 = 1 AND NOT EXISTS (SELECT 1 FROM invoice_bank_accounts WHERE is_default != 0) THEN 1 ELSE 0 END,
+             ?5,
+             ?5
+           )`
         )
-        .bind(bankName, accountName, accountNumber, isDefault, now)
+        .bind(bankName, accountName, accountNumber, wantDefault, now)
     );
-    existingKeys.add(key);
-    report.inserted.bank_accounts += 1;
   }
 
-  await executeInBatches(db, statements);
+  const results = await executeInBatches(db, statements);
+  for (const res of results) {
+    if ((res.meta.changes ?? 0) > 0) {
+      report.inserted.bank_accounts += 1;
+    } else {
+      report.skipped.bank_accounts += 1;
+    }
+  }
 }
 
 async function importSequences(
@@ -491,15 +473,6 @@ async function importSequences(
 ): Promise<void> {
   if (!Array.isArray(rawSequences) || rawSequences.length === 0) {
     return;
-  }
-
-  const existingResult = await db
-    .prepare("SELECT invoice_type, year, last_seq FROM invoice_sequences")
-    .all<{ invoice_type: string; year: number; last_seq: number }>();
-
-  const existingSeqs = new Map<string, number>();
-  for (const row of existingResult.results) {
-    existingSeqs.set(`${row.invoice_type}:${row.year}`, row.last_seq);
   }
 
   const statements: D1PreparedStatement[] = [];
@@ -546,27 +519,27 @@ async function importSequences(
       continue;
     }
 
-    const key = `${invoiceType}:${year}`;
-    const existing = existingSeqs.get(key);
-    if (existing !== undefined && existing >= lastSeq) {
-      report.skipped.sequences += 1;
-      continue;
-    }
-
     statements.push(
       db
         .prepare(
           `INSERT INTO invoice_sequences (invoice_type, year, last_seq)
            VALUES (?1, ?2, ?3)
-           ON CONFLICT(invoice_type, year) DO UPDATE SET last_seq = MAX(invoice_sequences.last_seq, excluded.last_seq)`
+           ON CONFLICT(invoice_type, year) DO UPDATE
+             SET last_seq = excluded.last_seq
+             WHERE invoice_sequences.last_seq < excluded.last_seq`
         )
         .bind(invoiceType, year, lastSeq)
     );
-    existingSeqs.set(key, lastSeq);
-    report.inserted.sequences += 1;
   }
 
-  await executeInBatches(db, statements);
+  const results = await executeInBatches(db, statements);
+  for (const res of results) {
+    if ((res.meta.changes ?? 0) > 0) {
+      report.inserted.sequences += 1;
+    } else {
+      report.skipped.sequences += 1;
+    }
+  }
 }
 
 async function importInvoices(
@@ -754,24 +727,6 @@ async function importHolds(
     return;
   }
 
-  const existingResult = await db
-    .prepare(
-      "SELECT invoice_type, bill_to, total_amount, payload_json FROM invoice_holds"
-    )
-    .all<{
-      invoice_type: string;
-      bill_to: string;
-      total_amount: number;
-      payload_json: string;
-    }>();
-
-  const existingKeys = new Set(
-    existingResult.results.map(
-      (r) =>
-        `${r.invoice_type}\0${r.bill_to}\0${r.total_amount}\0${r.payload_json}`
-    )
-  );
-
   const statements: D1PreparedStatement[] = [];
   for (const raw of rawHolds) {
     if (!isPlainRecord(raw)) {
@@ -808,12 +763,6 @@ async function importHolds(
         ? Math.round(raw.total_amount)
         : 0;
 
-    const key = `${invoiceType}\0${billTo}\0${totalAmount}\0${payloadJson}`;
-    if (existingKeys.has(key)) {
-      report.skipped.holds += 1;
-      continue;
-    }
-
     const createdBy = nonEmptyOpt(raw.created_by) ?? callerUsername;
     const updatedAt = nonEmptyOpt(raw.updated_at) ?? now;
 
@@ -821,15 +770,24 @@ async function importHolds(
       db
         .prepare(
           `INSERT INTO invoice_holds (invoice_type, bill_to, total_amount, payload_json, created_by, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6
+           WHERE NOT EXISTS (
+             SELECT 1 FROM invoice_holds
+             WHERE invoice_type = ?1 AND bill_to = ?2 AND total_amount = ?3 AND payload_json = ?4
+           )`
         )
         .bind(invoiceType, billTo, totalAmount, payloadJson, createdBy, updatedAt)
     );
-    existingKeys.add(key);
-    report.inserted.holds += 1;
   }
 
-  await executeInBatches(db, statements);
+  const results = await executeInBatches(db, statements);
+  for (const res of results) {
+    if ((res.meta.changes ?? 0) > 0) {
+      report.inserted.holds += 1;
+    } else {
+      report.skipped.holds += 1;
+    }
+  }
 }
 
 const migrationRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();

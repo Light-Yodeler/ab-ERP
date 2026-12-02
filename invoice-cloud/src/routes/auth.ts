@@ -88,9 +88,15 @@ authRoutes.post("/login", async (c) => {
   }
 
   const loginTime = nowWita();
-  await c.env.DB.prepare("UPDATE users SET last_login = ?1 WHERE id = ?2")
+  const loginUpdateRes = await c.env.DB.prepare(
+    "UPDATE users SET last_login = ?1 WHERE id = ?2"
+  )
     .bind(loginTime, row.id)
     .run();
+
+  if ((loginUpdateRes.meta.changes ?? 0) === 0) {
+    throw new AppError(401, "Pengguna tidak ditemukan.");
+  }
 
   const token = await signSessionToken(
     {
@@ -144,13 +150,14 @@ authRoutes.put("/change-pin", requireAuth, async (c) => {
   }
 
   const isAdminOverride = caller.role === "admin" && targetId !== caller.id;
+  let expectedTokenVersion: number | null = null;
 
   if (!isAdminOverride) {
     const targetRow = await c.env.DB.prepare(
-      "SELECT pin_hash, salt FROM users WHERE id = ?1"
+      "SELECT pin_hash, salt, token_version FROM users WHERE id = ?1"
     )
       .bind(targetId)
-      .first<{ pin_hash: string; salt: string }>();
+      .first<{ pin_hash: string; salt: string; token_version: number }>();
 
     if (!targetRow) {
       throw new AppError(404, "Pengguna tidak ditemukan.");
@@ -168,23 +175,36 @@ authRoutes.put("/change-pin", requireAuth, async (c) => {
     if (!matches) {
       throw new AppError(401, "PIN lama Anda tidak sesuai.");
     }
-  } else {
-    const exists = await c.env.DB.prepare("SELECT id FROM users WHERE id = ?1")
-      .bind(targetId)
-      .first<{ id: number }>();
-    if (!exists) {
-      throw new AppError(404, "Pengguna tidak ditemukan.");
-    }
+    expectedTokenVersion = targetRow.token_version;
   }
 
   const newSalt = generateSalt();
   const newHash = await hashPin(newPin, newSalt);
 
-  await c.env.DB.prepare(
-    "UPDATE users SET pin_hash = ?1, salt = ?2, token_version = token_version + 1 WHERE id = ?3"
-  )
-    .bind(newHash, newSalt, targetId)
-    .run();
+  if (expectedTokenVersion !== null) {
+    const updateRes = await c.env.DB.prepare(
+      "UPDATE users SET pin_hash = ?1, salt = ?2, token_version = token_version + 1 WHERE id = ?3 AND token_version = ?4"
+    )
+      .bind(newHash, newSalt, targetId, expectedTokenVersion)
+      .run();
+
+    if ((updateRes.meta.changes ?? 0) === 0) {
+      throw new AppError(
+        409,
+        "PIN atau sesi pengguna telah berubah secara bersamaan. Silakan masuk kembali dan coba lagi."
+      );
+    }
+  } else {
+    const updateRes = await c.env.DB.prepare(
+      "UPDATE users SET pin_hash = ?1, salt = ?2, token_version = token_version + 1 WHERE id = ?3"
+    )
+      .bind(newHash, newSalt, targetId)
+      .run();
+
+    if ((updateRes.meta.changes ?? 0) === 0) {
+      throw new AppError(404, "Pengguna tidak ditemukan.");
+    }
+  }
 
   return c.json({ ok: true });
 });
@@ -266,32 +286,31 @@ authRoutes.delete("/users/:id", requireAuth, requireAdmin, async (c) => {
     );
   }
 
-  const target = await c.env.DB.prepare(
-    "SELECT role FROM users WHERE id = ?1"
+  const delRes = await c.env.DB.prepare(
+    `DELETE FROM users
+     WHERE id = ?1
+       AND (
+         role != 'admin'
+         OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1
+       )`
   )
     .bind(targetId)
-    .first<{ role: "admin" | "staff" }>();
+    .run();
 
-  if (!target) {
-    throw new AppError(404, "Pengguna tidak ditemukan.");
-  }
-
-  if (target.role === "admin") {
-    const adminCountRow = await c.env.DB.prepare(
-      "SELECT COUNT(*) AS count FROM users WHERE role = 'admin'"
-    ).first<{ count: number }>();
-
-    if ((adminCountRow?.count ?? 0) <= 1) {
+  if ((delRes.meta.changes ?? 0) === 0) {
+    const stillExists = await c.env.DB.prepare(
+      "SELECT id FROM users WHERE id = ?1"
+    )
+      .bind(targetId)
+      .first<{ id: number }>();
+    if (stillExists) {
       throw new AppError(
         400,
         "Tidak dapat menghapus admin terakhir pada sistem."
       );
     }
+    throw new AppError(404, "Pengguna tidak ditemukan.");
   }
-
-  await c.env.DB.prepare("DELETE FROM users WHERE id = ?1")
-    .bind(targetId)
-    .run();
 
   return c.json({ ok: true });
 });
