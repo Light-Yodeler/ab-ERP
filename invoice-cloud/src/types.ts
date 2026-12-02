@@ -4,11 +4,16 @@ export interface Env extends Cloudflare.Env {
   JWT_SECRET: string;
 }
 
-export interface AuthUser {
+export interface CloudUserProfile {
   id: number;
   username: string;
   full_name: string;
   role: "admin" | "staff";
+  created_at: string | null;
+  last_login: string | null;
+}
+
+export interface AuthUser extends CloudUserProfile {
   token_version: number;
 }
 
