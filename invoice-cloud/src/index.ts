@@ -1,5 +1,11 @@
 import { Hono } from "hono";
 import authRoutes from "./routes/auth";
+import {
+  banksRoutes,
+  catalogRoutes,
+  holdsRoutes,
+  settingsRoutes,
+} from "./routes/auxiliary";
 import invoiceRoutes from "./routes/invoices";
 import { AppError, type AppVariables, type Env } from "./types";
 
@@ -19,6 +25,10 @@ app.get("/api/health", async (c) => {
 
 app.route("/api/auth", authRoutes);
 app.route("/api/invoices", invoiceRoutes);
+app.route("/api/holds", holdsRoutes);
+app.route("/api/catalog", catalogRoutes);
+app.route("/api/banks", banksRoutes);
+app.route("/api/settings", settingsRoutes);
 
 app.notFound((c) => {
   return c.json({ error: "Endpoint tidak ditemukan." }, 404);
