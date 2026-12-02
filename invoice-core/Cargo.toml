@@ -11,3 +11,4 @@ chrono = "0.4"
 svg2pdf = "0.13"
 resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
 base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
