@@ -3943,3 +3943,123 @@ pub fn delete_invoice_bank_account(conn: &Connection, id: i64) -> Result<(), Str
     }
     Ok(())
 }
+
+/// Exports all local invoices with their ordered line items for cloud migration.
+pub fn export_all_local_invoices_with_items(
+    conn: &Connection,
+) -> Result<Vec<crate::invoice::MigrationInvoiceRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
+                    check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
+                    tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+                    status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
+                    issued_city, signer_name, signer_title, signature_mode,
+                    created_by, created_at, updated_at
+             FROM invoices
+             ORDER BY id ASC",
+        )
+        .map_err(|e| format!("Gagal mengekspor daftar invoice lokal: {}", e))?;
+
+    let mut rows = stmt
+        .query_map([], map_invoice_row_without_items)
+        .map_err(|e| format!("Gagal membaca daftar invoice lokal: {}", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    if !rows.is_empty() {
+        let mut by_invoice_id: HashMap<i64, Vec<crate::invoice::InvoiceItemRow>> = HashMap::new();
+        let mut item_stmt = conn
+            .prepare(
+                "SELECT id, invoice_id, sort_order, description, qty, duration, unit_price, line_total
+                 FROM invoice_items
+                 ORDER BY invoice_id ASC, sort_order ASC, id ASC",
+            )
+            .map_err(|e| format!("Gagal mengekspor rincian item invoice lokal: {}", e))?;
+        let item_rows = item_stmt
+            .query_map([], |r| {
+                Ok(crate::invoice::InvoiceItemRow {
+                    id: r.get(0)?,
+                    invoice_id: r.get(1)?,
+                    sort_order: r.get(2)?,
+                    description: r.get(3)?,
+                    qty: r.get(4)?,
+                    duration: r.get(5)?,
+                    unit_price: r.get(6)?,
+                    line_total: r.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        for item_res in item_rows {
+            let item = item_res.map_err(|e| e.to_string())?;
+            by_invoice_id.entry(item.invoice_id).or_default().push(item);
+        }
+
+        for row in &mut rows {
+            if let Some(items) = by_invoice_id.remove(&row.id) {
+                row.items = items;
+            }
+        }
+    }
+
+    Ok(rows
+        .into_iter()
+        .map(crate::invoice::MigrationInvoiceRow::from)
+        .collect())
+}
+
+/// Exports all invoice sequence high-water marks from `invoice_sequences`.
+pub fn export_all_invoice_sequences(
+    conn: &Connection,
+) -> Result<Vec<crate::invoice::MigrationSequenceRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT invoice_type, year, last_seq
+             FROM invoice_sequences
+             ORDER BY invoice_type ASC, year ASC",
+        )
+        .map_err(|e| format!("Gagal mengekspor urutan nomor invoice lokal: {}", e))?;
+
+    let rows = stmt
+        .query_map([], |r| {
+            let last_seq = r.get::<_, i64>(2)?.clamp(0, i64::from(u32::MAX)) as u32;
+            Ok(crate::invoice::MigrationSequenceRow {
+                invoice_type: r.get(0)?,
+                year: r.get(1)?,
+                last_seq,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Exports all local user accounts along with their PBKDF2 `pin_hash` and `salt`.
+pub fn export_all_users_with_hashes(
+    conn: &Connection,
+) -> Result<Vec<crate::invoice::MigrationUserRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT username, pin_hash, salt, full_name, role, created_at, last_login
+             FROM users
+             ORDER BY id ASC",
+        )
+        .map_err(|e| format!("Gagal mengekspor akun pengguna lokal: {}", e))?;
+
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(crate::invoice::MigrationUserRow {
+                username: r.get(0)?,
+                pin_hash: r.get(1)?,
+                salt: r.get(2)?,
+                full_name: r.get(3)?,
+                role: r.get(4)?,
+                created_at: r.get(5)?,
+                last_login: r.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}

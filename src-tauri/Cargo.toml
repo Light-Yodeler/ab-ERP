@@ -23,6 +23,9 @@ path = "../tests/certificate_tests.rs"
 [[test]]
 name = "invoice_tests"
 path = "../tests/invoice_tests.rs"
+[[test]]
+name = "cloud_sync_tests"
+path = "../tests/cloud_sync_tests.rs"
 
 
 

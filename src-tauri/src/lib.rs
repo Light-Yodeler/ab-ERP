@@ -5,6 +5,7 @@ pub mod db;
 pub mod excel;
 pub mod excel_importer;
 pub mod invoice;
+pub mod invoice_cloud_sync;
 pub mod optimizer;
 pub mod tax_report;
 
