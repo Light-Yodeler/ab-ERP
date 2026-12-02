@@ -14,6 +14,7 @@ Kategori yang dipakai: `Added` (fitur baru), `Changed` (perilaku berubah), `Fixe
 * **Ucapan Terima Kasih pada Dokumen Invoice A4 (`FEAT-11`)** (`src-tauri/src/invoice.rs`): Menambahkan ucapan terima kasih bahasa Inggris (`"Thank you for staying with us..."` untuk Kamar dan `"Thank you for dining with us..."` untuk Resto) dengan aksen garis emas di bawah informasi pembayaran/TTD.
 
 ### Changed
+* **Format Nomor Invoice Memakai Inisial Perusahaan `ABR` (`FEAT-11`)** (`src-tauri/src/db.rs`, `src-tauri/src/invoice.rs`, `src/index.html`, `src/app.js`, `tests/invoice_tests.rs`): Mengubah format penomoran otomatis dari `INV/KMR/...` & `INV/RST/...` menjadi `INV/ABR-RM/{BULAN_ROMAWI}/{TAHUN}/{NNN}` dan `INV/ABR-RST/{BULAN_ROMAWI}/{TAHUN}/{NNN}` agar seragam dengan modul Sertifikat Training, sekaligus menjaga kontinuitas urutan terhadap invoice lama `INV/KMR`/`INV/RST` yang sudah tersimpan.
 * **Pengetatan Jarak Kosong Tata Letak A4 Invoice (`FEAT-11`)** (`src-tauri/src/invoice.rs`): Menyesuaikan posisi vertikal blok pembayaran dan tanda tangan (`footer_y`) agar mengikuti akhir ringkasan/catatan secara proporsional tanpa menyisakan ruang kosong berlebih pada invoice dengan sedikit item.
 
 

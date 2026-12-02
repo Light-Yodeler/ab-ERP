@@ -94,7 +94,7 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | `get_invoices` | `{ invoiceType?, status?, year?, search?, page?, pageSize? }` | `PaginatedInvoices` | Mengambil riwayat invoice kamar/resto beserta rincian item, ringkasan status, filter, dan paginasi |
 | `get_invoice_detail` | `{ id }` | `InvoiceRow` | Mengambil detail 1 invoice beserta daftar itemnya |
 | `get_invoice_years` | `{}` | `Vec<String>` | Mengambil daftar tahun terbit invoice unik menurun |
-| `get_next_invoice_no` | `{ invoiceType, year?, month? }` | `String` | Menghasilkan pratinjau nomor urut `INV/{KMR|RST}/{ROMAWI}/{TAHUN}/{NNN}` berikutnya |
+| `get_next_invoice_no` | `{ invoiceType, year?, month? }` | `String` | Menghasilkan pratinjau nomor urut `INV/{ABR-RM|ABR-RST}/{ROMAWI}/{TAHUN}/{NNN}` berikutnya |
 | `create_invoice` | `{ payload }` | `InvoiceRow` | Memvalidasi hitungan, mengunci snapshot rekening/pengaturan, dan menyimpan invoice beserta item atomik |
 | `update_invoice` | `{ id, payload }` | `InvoiceRow` | Memperbarui invoice aktif (item, Qty, Nights/Days, diskon, pajak, DP, mode TTD) dengan nomor & tipe terkunci |
 | `set_invoice_status` | `{ id, status }` | `InvoiceRow` | Membatalkan (`void`) atau mengaktifkan kembali (`activate`) invoice (khusus Admin) |

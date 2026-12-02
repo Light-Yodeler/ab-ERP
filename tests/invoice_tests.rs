@@ -131,24 +131,40 @@ fn test_invoice_sequence_per_type_and_non_reuse() {
     let (conn, dir) = setup_test_db();
 
     let next_room_1 = db::get_next_invoice_number(&conn, "room", 2026, 12).unwrap();
-    assert_eq!(next_room_1, "INV/KMR/XII/2026/001");
+    assert_eq!(next_room_1, "INV/ABR-RM/XII/2026/001");
     let next_resto_1 = db::get_next_invoice_number(&conn, "restaurant", 2026, 12).unwrap();
-    assert_eq!(next_resto_1, "INV/RST/XII/2026/001");
+    assert_eq!(next_resto_1, "INV/ABR-RST/XII/2026/001");
 
     let r1 = db::create_invoice(&conn, &sample_room_input(), Some("staff")).unwrap();
-    assert_eq!(r1.invoice_no, "INV/KMR/XII/2026/001");
+    assert_eq!(r1.invoice_no, "INV/ABR-RM/XII/2026/001");
 
     let r2 = db::create_invoice(&conn, &sample_room_input(), Some("admin")).unwrap();
-    assert_eq!(r2.invoice_no, "INV/KMR/XII/2026/002");
+    assert_eq!(r2.invoice_no, "INV/ABR-RM/XII/2026/002");
 
     // Delete 002 -> sequence must still advance to 003 (monotonic non-reuse)
     db::delete_invoice(&conn, r2.id).unwrap();
     let r3 = db::create_invoice(&conn, &sample_room_input(), Some("admin")).unwrap();
-    assert_eq!(r3.invoice_no, "INV/KMR/XII/2026/003");
+    assert_eq!(r3.invoice_no, "INV/ABR-RM/XII/2026/003");
 
     // Restaurant remains independent -> 001
     let res1 = db::create_invoice(&conn, &sample_resto_input(), Some("staff")).unwrap();
-    assert_eq!(res1.invoice_no, "INV/RST/XII/2026/001");
+    assert_eq!(res1.invoice_no, "INV/ABR-RST/XII/2026/001");
+
+    // Legacy INV/KMR/... row continuity (with and without invoice_sequences entry)
+    let mut legacy_room = sample_room_input();
+    legacy_room.invoice_no = Some("INV/KMR/XII/2026/005".to_string());
+    let saved_legacy = db::create_invoice(&conn, &legacy_room, Some("admin")).unwrap();
+    assert_eq!(saved_legacy.invoice_no, "INV/KMR/XII/2026/005");
+    assert_eq!(
+        db::get_next_invoice_number(&conn, "room", 2026, 12).unwrap(),
+        "INV/ABR-RM/XII/2026/006"
+    );
+    conn.execute("DELETE FROM invoice_sequences WHERE invoice_type = 'room'", [])
+        .unwrap();
+    assert_eq!(
+        db::get_next_invoice_number(&conn, "room", 2026, 12).unwrap(),
+        "INV/ABR-RM/XII/2026/006"
+    );
 
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -248,7 +264,7 @@ fn test_edit_saved_invoice_and_locked_number_and_void_guard() {
 
     // Reject changing invoice_no on update
     let mut bad_no = edit.clone();
-    bad_no.invoice_no = Some("INV/KMR/XII/2026/999".to_string());
+    bad_no.invoice_no = Some("INV/ABR-RM/XII/2026/999".to_string());
     assert!(db::update_invoice(&conn, created.id, &bad_no).is_err());
 
     // Reject changing invoice_type on update
@@ -400,7 +416,7 @@ fn test_three_signature_modes_and_vector_pdf_a4_portrait() {
 
     // 4. Worst-case 25-item + Discount + Tax + DP layout: footer divider must stay strictly below TOTAL DUE text
     let mut max_items = sample_room_input();
-    max_items.invoice_no = Some("INV/KMR/XII/2026/999-LONG".to_string());
+    max_items.invoice_no = Some("INV/ABR-RM/XII/2026/999-LONG".to_string());
     max_items.discount_type = "percent".to_string();
     max_items.discount_value = 10.0;
     max_items.tax_enabled = true;
@@ -466,7 +482,7 @@ fn test_zero_total_draft_stays_unpaid_singular_night_and_wrapping_footer() {
     );
 
     let draft = InvoicePreviewInput {
-        invoice_no: Some("INV/KMR/XII/2026/001".to_string()),
+        invoice_no: Some("INV/ABR-RM/XII/2026/001".to_string()),
         invoice_type: "room".to_string(),
         bill_to: "".to_string(),
         bill_to_contact: None,

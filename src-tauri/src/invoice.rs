@@ -751,9 +751,9 @@ impl InvoiceRenderData {
             .unwrap_or(false);
 
         let default_no = if computed.invoice_type == "room" {
-            "INV/KMR/XII/2026/001"
+            "INV/ABR-RM/XII/2026/001"
         } else {
-            "INV/RST/XII/2026/001"
+            "INV/ABR-RST/XII/2026/001"
         };
 
         Self {

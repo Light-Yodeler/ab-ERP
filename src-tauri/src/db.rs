@@ -2762,6 +2762,14 @@ pub fn delete_program_type(conn: &Connection, id: i64) -> Result<(), String> {
 
 fn invoice_type_code(invoice_type: &str) -> &'static str {
     if invoice_type == "room" {
+        "ABR-RM"
+    } else {
+        "ABR-RST"
+    }
+}
+
+fn legacy_invoice_type_code(invoice_type: &str) -> &'static str {
+    if invoice_type == "room" {
         "KMR"
     } else {
         "RST"
@@ -2778,11 +2786,15 @@ fn normalize_invoice_type_strict(raw: &str) -> Result<&'static str, String> {
 
 fn parse_seq_and_year_from_invoice_no(invoice_no: &str, invoice_type: &str) -> Option<(u32, i32)> {
     let expected_code = invoice_type_code(invoice_type);
+    let legacy_code = legacy_invoice_type_code(invoice_type);
     let parts: Vec<&str> = invoice_no.trim().split('/').collect();
     if parts.len() != 5 {
         return None;
     }
-    if !parts[0].eq_ignore_ascii_case("INV") || !parts[1].eq_ignore_ascii_case(expected_code) {
+    if !parts[0].eq_ignore_ascii_case("INV")
+        || (!parts[1].eq_ignore_ascii_case(expected_code)
+            && !parts[1].eq_ignore_ascii_case(legacy_code))
+    {
         return None;
     }
     let year = parts[3].parse::<i32>().ok()?;
@@ -2815,7 +2827,7 @@ fn compute_next_invoice_sequence(
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(0);
 
-    let pattern = format!("INV/{}/%/{}/%", invoice_type_code(invoice_type), year);
+    let pattern = format!("INV/%/%/{}/%", year);
     let mut stmt = conn
         .prepare("SELECT invoice_no FROM invoices WHERE invoice_type = ?1 AND invoice_no LIKE ?2")
         .map_err(|e| format!("Gagal membaca urutan nomor invoice: {}", e))?;
@@ -2937,7 +2949,7 @@ fn map_invoice_row_without_items(
     })
 }
 
-/// Computes the next sequential invoice number `INV/{KMR|RST}/{ROMAN}/{YYYY}/{NNN}` for preview.
+/// Computes the next sequential invoice number `INV/{ABR-RM|ABR-RST}/{ROMAN}/{YYYY}/{NNN}` for preview.
 pub fn get_next_invoice_number(
     conn: &Connection,
     invoice_type: &str,

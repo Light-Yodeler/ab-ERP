@@ -416,7 +416,7 @@
       const romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
       const y = args.year || new Date().getFullYear();
       const mIdx = Math.max(1, Math.min(12, Number(args.month) || (new Date().getMonth() + 1))) - 1;
-      const code = args.invoiceType === 'restaurant' ? 'RST' : 'KMR';
+      const code = args.invoiceType === 'restaurant' ? 'ABR-RST' : 'ABR-RM';
       return `INV/${code}/${romans[mIdx]}/${y}/001`;
     }
     if (cmd === 'get_invoice_years') {
@@ -6039,11 +6039,11 @@
     if (restoDateRow) restoDateRow.classList.toggle('hidden', type === 'room');
     if (noHint) {
       noHint.textContent = type === 'room'
-        ? 'Format otomatis: INV/KMR/XII/2026/001 (terkunci setelah disimpan).'
-        : 'Format otomatis: INV/RST/XII/2026/001 (terkunci setelah disimpan).';
+        ? 'Format otomatis: INV/ABR-RM/XII/2026/001 (terkunci setelah disimpan).'
+        : 'Format otomatis: INV/ABR-RST/XII/2026/001 (terkunci setelah disimpan).';
     }
     if (noInput && !state.invEditingId) {
-      noInput.placeholder = type === 'room' ? 'INV/KMR/XII/2026/001' : 'INV/RST/XII/2026/001';
+      noInput.placeholder = type === 'room' ? 'INV/ABR-RM/XII/2026/001' : 'INV/ABR-RST/XII/2026/001';
     }
 
     if (type === 'room') {
