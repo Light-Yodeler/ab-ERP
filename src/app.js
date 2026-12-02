@@ -856,6 +856,7 @@
     const isAdmin = role === 'admin';
     const usersTabBtn = document.querySelector('.settings-tab[data-stab="users"]');
     const usersPane = document.getElementById('stab-users');
+    const btnBackup = document.getElementById('btn-backup-now');
     const btnRestore = document.getElementById('btn-restore-now');
     const btnSaveProfile = document.getElementById('btn-save-profile-settings');
 
@@ -866,6 +867,7 @@
       document.querySelector('.settings-tab[data-stab="profile"]')?.classList.add('active');
       document.getElementById('stab-profile')?.classList.add('active');
     }
+    if (btnBackup) btnBackup.classList.toggle('hidden', !isAdmin);
     if (btnRestore) btnRestore.classList.toggle('hidden', !isAdmin);
     if (btnSaveProfile) btnSaveProfile.disabled = !isAdmin;
 

@@ -894,4 +894,41 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
     ).json()) as BankAccountRow[];
     expect(remainingBanks.filter((b) => b.is_default)).toHaveLength(1);
   });
+
+  it("rejects malformed or >64KB payload_json on POST /api/holds", async () => {
+    const staffToken = await loginAs("staff", "1234");
+
+    const badJsonRes = await SELF.fetch("https://example.com/api/holds", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${staffToken}`,
+      },
+      body: JSON.stringify({
+        id: null,
+        invoice_type: "room",
+        bill_to: "Invalid JSON Hold",
+        total_amount: 100_000,
+        payload_json: "{not-valid-json",
+      }),
+    });
+    expect(badJsonRes.status).toBe(400);
+
+    const hugePayload = JSON.stringify({ note: "x".repeat(70_000) });
+    const hugeRes = await SELF.fetch("https://example.com/api/holds", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${staffToken}`,
+      },
+      body: JSON.stringify({
+        id: null,
+        invoice_type: "room",
+        bill_to: "Oversized Hold",
+        total_amount: 100_000,
+        payload_json: hugePayload,
+      }),
+    });
+    expect(hugeRes.status).toBe(413);
+  });
 });

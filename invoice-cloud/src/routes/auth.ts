@@ -29,7 +29,118 @@ interface LoginRow {
   last_login: string | null;
 }
 
+const LOGIN_WINDOW_SECONDS = 900;
+const LOGIN_LOCKOUT_SECONDS = 900;
+const MAX_USER_FAILED_ATTEMPTS = 5;
+const MAX_IP_FAILED_ATTEMPTS = 20;
+const DUMMY_SALT = "00000000000000000000000000000000";
+const DUMMY_HASH = "0".repeat(128);
+const INVALID_CREDENTIALS_MSG = "Username atau PIN yang Anda masukkan salah.";
+
+interface LoginScope {
+  key: string;
+  max: number;
+}
+
 const authRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
+
+function getLoginScopes(c: Context, username: string): LoginScope[] {
+  const scopes: LoginScope[] = [
+    { key: `user:${username.toLowerCase()}`, max: MAX_USER_FAILED_ATTEMPTS },
+  ];
+  const cfIp = c.req.header("CF-Connecting-IP")?.trim();
+  const xffFirst = c.req
+    .header("X-Forwarded-For")
+    ?.split(",")[0]
+    ?.trim();
+  const clientIp = cfIp || xffFirst;
+  if (clientIp && clientIp.length <= 128) {
+    scopes.push({ key: `ip:${clientIp}`, max: MAX_IP_FAILED_ATTEMPTS });
+  }
+  return scopes;
+}
+
+async function checkLoginLockout(
+  c: Context,
+  db: D1Database,
+  scopes: LoginScope[],
+  nowSec: number
+): Promise<void> {
+  if (scopes.length === 0) return;
+  const placeholders = scopes.map((_, idx) => `?${idx + 1}`).join(", ");
+  const rows = await db
+    .prepare(
+      `SELECT scope_key, locked_until FROM login_attempts WHERE scope_key IN (${placeholders})`
+    )
+    .bind(...scopes.map((s) => s.key))
+    .all<{ scope_key: string; locked_until: number }>();
+
+  let maxLockedUntil = 0;
+  for (const r of rows.results) {
+    if (r.locked_until > maxLockedUntil) {
+      maxLockedUntil = r.locked_until;
+    }
+  }
+  if (maxLockedUntil > nowSec) {
+    const remaining = Math.max(1, maxLockedUntil - nowSec);
+    c.header("Retry-After", String(remaining));
+    throw new AppError(
+      429,
+      "Terlalu banyak percobaan login gagal. Coba lagi dalam beberapa menit."
+    );
+  }
+}
+
+async function recordLoginFailure(
+  db: D1Database,
+  scopes: LoginScope[],
+  nowSec: number
+): Promise<void> {
+  if (scopes.length === 0) return;
+  const stmts = scopes.map((scope) =>
+    db
+      .prepare(
+        `INSERT INTO login_attempts (scope_key, failed_count, first_failed_at, locked_until)
+         VALUES (?1, 1, ?2, 0)
+         ON CONFLICT(scope_key) DO UPDATE SET
+           failed_count = CASE
+             WHEN (?2 - login_attempts.first_failed_at) > ?3 THEN 1
+             ELSE login_attempts.failed_count + 1
+           END,
+           first_failed_at = CASE
+             WHEN (?2 - login_attempts.first_failed_at) > ?3 THEN ?2
+             ELSE login_attempts.first_failed_at
+           END,
+           locked_until = CASE
+             WHEN (
+               CASE
+                 WHEN (?2 - login_attempts.first_failed_at) > ?3 THEN 1
+                 ELSE login_attempts.failed_count + 1
+               END
+             ) >= ?4 THEN ?2 + ?5
+             ELSE login_attempts.locked_until
+           END`
+      )
+      .bind(
+        scope.key,
+        nowSec,
+        LOGIN_WINDOW_SECONDS,
+        scope.max,
+        LOGIN_LOCKOUT_SECONDS
+      )
+  );
+  await db.batch(stmts);
+}
+
+async function clearUserLoginFailures(
+  db: D1Database,
+  username: string
+): Promise<void> {
+  await db
+    .prepare("DELETE FROM login_attempts WHERE scope_key = ?1")
+    .bind(`user:${username.toLowerCase()}`)
+    .run();
+}
 
 async function parseJsonBody<T>(c: Context): Promise<T> {
   try {
@@ -70,6 +181,10 @@ authRoutes.post("/login", async (c) => {
     throw new AppError(400, "PIN harus diisi.");
   }
 
+  const nowSec = Math.floor(Date.now() / 1000);
+  const scopes = getLoginScopes(c, username);
+  await checkLoginLockout(c, c.env.DB, scopes, nowSec);
+
   await ensureDefaultUsersSeeded(c.env.DB);
 
   const row = await c.env.DB.prepare(
@@ -79,12 +194,15 @@ authRoutes.post("/login", async (c) => {
     .first<LoginRow>();
 
   if (!row) {
-    throw new AppError(401, "Pengguna tidak ditemukan.");
+    await verifyPin(pin, DUMMY_SALT, DUMMY_HASH);
+    await recordLoginFailure(c.env.DB, scopes, nowSec);
+    throw new AppError(401, INVALID_CREDENTIALS_MSG);
   }
 
   const valid = await verifyPin(pin, row.salt, row.pin_hash);
   if (!valid) {
-    throw new AppError(401, "PIN yang Anda masukkan salah.");
+    await recordLoginFailure(c.env.DB, scopes, nowSec);
+    throw new AppError(401, INVALID_CREDENTIALS_MSG);
   }
 
   const loginTime = nowWita();
@@ -95,8 +213,10 @@ authRoutes.post("/login", async (c) => {
     .run();
 
   if ((loginUpdateRes.meta.changes ?? 0) === 0) {
-    throw new AppError(401, "Pengguna tidak ditemukan.");
+    throw new AppError(401, INVALID_CREDENTIALS_MSG);
   }
+
+  await clearUserLoginFailures(c.env.DB, row.username);
 
   const token = await signSessionToken(
     {

@@ -164,4 +164,27 @@ fn test_render_invoice_svg_and_pdf_with_bundled_assets() {
 
     let pdf_bytes = render_invoice_pdf_bytes(&render_data).expect("PDF render failed");
     assert!(pdf_bytes.starts_with(b"%PDF-"));
+
+    // Unsafe asset URIs (SVG+XML, remote HTTP, javascript:) must never be emitted into SVG href attributes
+    let unsafe_logo_data = InvoiceRenderData::from_preview_input_with_assets(
+        &preview,
+        &HashMap::new(),
+        "data:image/svg+xml;base64,PHN2Zy8+".to_string(),
+        Some("https://evil.example/track.png".to_string()),
+    );
+    let safe_svg = render_invoice_svg(&unsafe_logo_data);
+    assert!(!safe_svg.contains("image/svg+xml"));
+    assert!(!safe_svg.contains("https://evil.example/track.png"));
+    assert!(safe_svg.contains("data:image/png;base64,"));
+
+    let mut unsafe_js_data = InvoiceRenderData::from_preview_input_with_assets(
+        &preview,
+        &HashMap::new(),
+        "javascript:alert(1)".to_string(),
+        Some("data:image/png;base64,iVBOR\" onload=\"alert(1)".to_string()),
+    );
+    unsafe_js_data.signature_mode = "digital".to_string();
+    let safe_js_svg = render_invoice_svg(&unsafe_js_data);
+    assert!(!safe_js_svg.contains("javascript:alert"));
+    assert!(!safe_js_svg.contains("onload="));
 }

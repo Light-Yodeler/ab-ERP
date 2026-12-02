@@ -335,3 +335,38 @@ fn test_invoices_holds_assets_and_migration_endpoints() {
 
     handle.join().expect("server thread finished");
 }
+
+#[test]
+fn test_client_refuses_http_redirects() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect server");
+    let addr = listener.local_addr().expect("local_addr");
+    let server_url = format!("http://{}", addr);
+
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept connection");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read");
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        let body = r#"{"error":"Redirect blocked"}"#;
+        let reply = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/steal-token\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(reply.as_bytes()).expect("write");
+        stream.flush().expect("flush");
+    });
+
+    let client = InvoiceCloudClient::new(server_url, Some("secret-bearer".to_string()))
+        .expect("init client");
+    let err = client.me().expect_err("302 redirect must not be followed");
+    assert!(!err.is_empty());
+    assert_eq!(client.last_http_status(), Some(302));
+
+    handle.join().expect("server finished");
+}

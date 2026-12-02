@@ -21,6 +21,7 @@ export const DEFAULT_BUSINESS_ADDRESS =
   "Jalan Pariwisata Pantai Kuta, Kecamatan Pujut, Lombok Tengah, NTB";
 export const DEFAULT_CONTACT_NUMBER = "HP/WhatsApp: +62818-0578-3810";
 export const MAX_ASSET_BYTES = 512_000;
+export const MAX_HOLD_PAYLOAD_BYTES = 65_536;
 
 const MAX_ASSET_BASE64_LEN = Math.ceil(MAX_ASSET_BYTES / 3) * 4 + 4;
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -470,6 +471,14 @@ function parseHoldPayload(body: Record<string, unknown>) {
     typeof body.payload_json === "string" ? body.payload_json.trim() : "";
   if (!rawPayload) {
     throw new AppError(400, "Data draf hold tidak boleh kosong.");
+  }
+  if (new TextEncoder().encode(rawPayload).length > MAX_HOLD_PAYLOAD_BYTES) {
+    throw new AppError(413, "Ukuran data draf hold melebihi batas maksimum 64 KB.");
+  }
+  try {
+    JSON.parse(rawPayload);
+  } catch {
+    throw new AppError(400, "Format JSON draf hold tidak valid.");
   }
 
   const rawTotal = body.total_amount;

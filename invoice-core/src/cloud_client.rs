@@ -70,6 +70,7 @@ impl InvoiceCloudClient {
         let normalized_url = validate_and_normalize_base_url(&base_url.into())?;
         let client = Client::builder()
             .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("Gagal menginisialisasi klien HTTP Cloud: {}", e))?;
 

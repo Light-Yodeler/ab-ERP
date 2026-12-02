@@ -29,6 +29,41 @@ class SavePdfToDownloadsArgs {
 
 @TauriPlugin
 class SharePdfPlugin(private val activity: Activity) : Plugin(activity) {
+  companion object {
+    private val PDF_MAGIC = byteArrayOf(0x25, 0x50, 0x44, 0x46, 0x2D)
+  }
+
+  private fun resolveAllowedPdfFile(rawPath: String): File? {
+    val allowedDir = File(activity.cacheDir, "shared_invoices").canonicalFile
+    val candidate = File(rawPath).canonicalFile
+    if (candidate.parentFile != allowedDir || !candidate.exists() || !candidate.isFile) {
+      return null
+    }
+    if (!candidate.name.lowercase().endsWith(".pdf")) {
+      return null
+    }
+    val magic = ByteArray(5)
+    val readCount = candidate.inputStream().use { it.read(magic) }
+    if (readCount != 5 || !magic.contentEquals(PDF_MAGIC)) {
+      return null
+    }
+    return candidate
+  }
+
+  private fun sanitizePdfFileName(rawName: String, fallback: String): String {
+    val base = File(rawName.trim()).name
+    val cleaned = base
+      .replace(Regex("[^A-Za-z0-9._-]"), "_")
+      .trim('.', '_', '-')
+    val stem = cleaned.removeSuffix(".pdf").removeSuffix(".PDF")
+    val safeStem = if (stem.isBlank()) {
+      fallback.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { "Invoice" }
+    } else {
+      stem
+    }
+    return "$safeStem.pdf"
+  }
+
   @Command
   fun sharePdf(invoke: Invoke) {
     val args = invoke.parseArgs(SharePdfArgs::class.java)
@@ -37,9 +72,9 @@ class SharePdfPlugin(private val activity: Activity) : Plugin(activity) {
       return
     }
 
-    val file = File(args.path)
-    if (!file.exists() || !file.isFile) {
-      invoke.reject("Berkas PDF tidak ditemukan: ${args.path}")
+    val file = resolveAllowedPdfFile(args.path)
+    if (file == null) {
+      invoke.reject("Path berkas PDF di luar direktori cache yang diizinkan atau bukan PDF yang valid.")
       return
     }
 
@@ -79,13 +114,13 @@ class SharePdfPlugin(private val activity: Activity) : Plugin(activity) {
       return
     }
 
-    val sourceFile = File(args.path)
-    if (!sourceFile.exists() || !sourceFile.isFile) {
-      invoke.reject("Berkas PDF tidak ditemukan: ${args.path}")
+    val sourceFile = resolveAllowedPdfFile(args.path)
+    if (sourceFile == null) {
+      invoke.reject("Path berkas PDF di luar direktori cache yang diizinkan atau bukan PDF yang valid.")
       return
     }
 
-    val fileName = File(args.fileName).name.ifBlank { sourceFile.name }
+    val fileName = sanitizePdfFileName(args.fileName, sourceFile.name)
 
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

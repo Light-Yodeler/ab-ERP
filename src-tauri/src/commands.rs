@@ -301,6 +301,7 @@ pub fn get_transactions(
     page: Option<usize>,
     page_size: Option<usize>,
 ) -> Result<PaginatedTransactions, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::get_paginated_transactions(
         &conn,
@@ -321,6 +322,7 @@ pub fn get_room_reservations(
     page: Option<usize>,
     page_size: Option<usize>,
 ) -> Result<PaginatedRoomReservations, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::get_paginated_room_reservations(
         &conn,
@@ -341,6 +343,7 @@ pub fn add_transaction(
     notes: Option<String>,
     source_file: Option<String>,
 ) -> Result<i64, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::add_transaction(
         &conn,
@@ -396,6 +399,7 @@ pub fn export_room_reservations_excel(
     unit: Option<String>,
     month: Option<String>,
 ) -> Result<String, String> {
+    require_authenticated(&state)?;
     let unit_filter = unit
         .as_deref()
         .map(str::trim)
@@ -474,6 +478,7 @@ pub fn get_available_months(
     state: State<'_, AppState>,
     unit: Option<String>,
 ) -> Result<Vec<String>, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::get_available_months(&conn, unit.as_deref())
 }
@@ -488,6 +493,7 @@ pub fn get_tax_recap(
     unit: String,
     month: String,
 ) -> Result<TaxRecapReport, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     generate_tax_recap(&conn, &unit, &month)
 }
@@ -499,6 +505,7 @@ pub fn get_tourism_report(
     month: String,
     room_capacity: Option<i64>,
 ) -> Result<TourismFormReport, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     generate_tourism_report(&conn, &unit, &month, room_capacity.unwrap_or(14))
 }
@@ -534,6 +541,7 @@ pub fn preview_import_file(
     file_path: String,
     target_unit: Option<String>,
 ) -> Result<ImportPreview, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     preview_excel_import(&conn, &file_path, target_unit)
 }
@@ -544,6 +552,7 @@ pub fn get_import_logs(
     state: State<'_, AppState>,
     unit: Option<String>,
 ) -> Result<Vec<ImportLogRow>, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::get_import_logs(&conn, unit.as_deref())
 }
@@ -627,6 +636,7 @@ pub fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(
 
 #[tauri::command]
 pub fn get_units(state: State<'_, AppState>) -> Result<Vec<UnitRow>, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::get_units(&conn)
 }
@@ -681,8 +691,21 @@ pub fn update_unit(
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Result<HashMap<String, String>, String> {
+    let is_authenticated = state
+        .current_user
+        .lock()
+        .map_err(|e| e.to_string())?
+        .is_some();
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_settings(&conn)
+    let full = db::get_settings(&conn)?;
+    if is_authenticated {
+        return Ok(full);
+    }
+    let mut public_only = HashMap::new();
+    if let Some(biz_name) = full.get("businessName") {
+        public_only.insert("businessName".to_string(), biz_name.clone());
+    }
+    Ok(public_only)
 }
 
 #[tauri::command]
@@ -701,12 +724,14 @@ pub fn update_settings(
 
 #[tauri::command]
 pub fn get_storage_info(state: State<'_, AppState>) -> Result<StorageInfo, String> {
+    require_authenticated(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::get_storage_info(&conn, &state.db_path, &state.archive_dir)
 }
 
 #[tauri::command]
 pub fn backup_database_dialog(state: State<'_, AppState>) -> Result<String, String> {
+    require_admin(&state)?;
     let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
     let default_name = format!("laporan_bapenda_backup_{}.sqlite", timestamp);
 

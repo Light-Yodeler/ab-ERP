@@ -162,6 +162,21 @@ pub fn build_invoice_settings_payload(
     }
 }
 
+fn is_safe_raster_data_uri(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    let rest = if let Some(b64) = trimmed.strip_prefix("data:image/png;base64,") {
+        b64
+    } else if let Some(b64) = trimmed.strip_prefix("data:image/jpeg;base64,") {
+        b64
+    } else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+}
+
 fn escape_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     for ch in input.chars() {
@@ -238,10 +253,18 @@ pub fn render_invoice_svg(data: &InvoiceRenderData) -> String {
 <rect x=\"0\" y=\"0\" width=\"{page_w:.2}\" height=\"2.4\" fill=\"#C67D24\"/>",
     ));
 
-    if !data.logo_data_uri.is_empty() {
+    let safe_logo_uri = if is_safe_raster_data_uri(&data.logo_data_uri) {
+        Some(data.logo_data_uri.trim().to_string())
+    } else if !data.logo_data_uri.trim().is_empty() {
+        Some(default_logo_data_uri())
+    } else {
+        None
+    };
+
+    if let Some(logo_uri) = safe_logo_uri {
         svg_body.push_str(&format!(
             "<image x=\"{margin_x:.2}\" y=\"10.00\" width=\"30.00\" height=\"15.00\" preserveAspectRatio=\"xMinYMid meet\" href=\"{}\"/>",
-            escape_xml(&data.logo_data_uri)
+            escape_xml(&logo_uri)
         ));
     }
 
@@ -589,12 +612,14 @@ pub fn render_invoice_svg(data: &InvoiceRenderData) -> String {
 
         if data.signature_mode == "digital" {
             if let Some(sig_uri) = &data.signature_data_uri {
-                svg_body.push_str(&format!(
-                    "<image x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"42.00\" height=\"16.00\" preserveAspectRatio=\"xMidYMid meet\" href=\"{uri}\"/>",
-                    sx = sig_cx - 21.0,
-                    sy = footer_y + 6.0,
-                    uri = escape_xml(sig_uri),
-                ));
+                if is_safe_raster_data_uri(sig_uri) {
+                    svg_body.push_str(&format!(
+                        "<image x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"42.00\" height=\"16.00\" preserveAspectRatio=\"xMidYMid meet\" href=\"{uri}\"/>",
+                        sx = sig_cx - 21.0,
+                        sy = footer_y + 6.0,
+                        uri = escape_xml(sig_uri.trim()),
+                    ));
+                }
             }
         }
 

@@ -81,7 +81,10 @@ async function loginAs(username: string, pin: string): Promise<LoginBody> {
 
 describe("auth crypto, sessions, and user routes", () => {
   beforeEach(async () => {
-    await env.DB.prepare("DELETE FROM users").run();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM users"),
+      env.DB.prepare("DELETE FROM login_attempts"),
+    ]);
   });
 
   it("matches exact Rust PBKDF2-HMAC-SHA512 vector and verifyPin", async () => {
@@ -568,5 +571,65 @@ describe("auth crypto, sessions, and user routes", () => {
 
     const winningNewPin = pin1.status === 200 ? "5555" : "6666";
     await loginAs("staff", winningNewPin);
+  });
+
+  it("enforces uniform login error messages and locks out after 5 failed PIN attempts (including bursts)", async () => {
+    // Unknown user and existing user with wrong PIN must return identical 401 error message
+    const unknownRes = await SELF.fetch("https://example.com/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "nobody_here", pin: "1234" }),
+    });
+    expect(unknownRes.status).toBe(401);
+    const unknownBody = (await unknownRes.json()) as { error: string };
+
+    const wrongPinRes = await SELF.fetch("https://example.com/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "staff", pin: "0000" }),
+    });
+    expect(wrongPinRes.status).toBe(401);
+    const wrongPinBody = (await wrongPinRes.json()) as { error: string };
+    expect(wrongPinBody.error).toBe(unknownBody.error);
+
+    // Clear attempts for staff, then verify valid login clears prior partial failures
+    await env.DB.prepare("DELETE FROM login_attempts").run();
+    for (let i = 0; i < 4; i += 1) {
+      const failRes = await SELF.fetch("https://example.com/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "staff", pin: "9999" }),
+      });
+      expect(failRes.status).toBe(401);
+    }
+    const okBeforeLockout = await SELF.fetch(
+      "https://example.com/api/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "staff", pin: "1234" }),
+      }
+    );
+    expect(okBeforeLockout.status).toBe(200);
+
+    // Concurrent burst of 5 wrong PINs triggers 429 lockout even for subsequent valid PIN
+    await Promise.all(
+      Array.from({ length: 5 }, () =>
+        SELF.fetch("https://example.com/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: "staff", pin: "8888" }),
+        })
+      )
+    );
+
+    const lockedRes = await SELF.fetch("https://example.com/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "staff", pin: "1234" }),
+    });
+    expect(lockedRes.status).toBe(429);
+    const retryAfter = Number(lockedRes.headers.get("retry-after"));
+    expect(retryAfter).toBeGreaterThan(0);
   });
 });

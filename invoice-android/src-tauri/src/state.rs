@@ -180,8 +180,27 @@ impl AndroidAppState {
             .map_err(|e| format!("Gagal menyerialisasi konfigurasi Cloud: {}", e))?;
         let target = self.config_path();
         let tmp = self.config_dir.join(format!("{}.tmp", CONFIG_FILE_NAME));
-        fs::write(&tmp, json)
-            .map_err(|e| format!("Gagal menulis konfigurasi Cloud: {}", e))?;
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| format!("Gagal membuat berkas konfigurasi Cloud: {}", e))?;
+            file.write_all(json.as_bytes())
+                .map_err(|e| format!("Gagal menulis konfigurasi Cloud: {}", e))?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("Gagal mengatur izin berkas konfigurasi Cloud: {}", e))?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(&tmp, json)
+                .map_err(|e| format!("Gagal menulis konfigurasi Cloud: {}", e))?;
+        }
         fs::rename(&tmp, &target)
             .map_err(|e| format!("Gagal menyimpan konfigurasi Cloud: {}", e))
     }
@@ -368,6 +387,17 @@ mod tests {
             state.cached_settings().map(|s| s.business_name).as_deref(),
             Some("Stale Biz")
         );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(state.config_path())
+                .expect("config metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "cloud_config.json must have 0600 permissions");
+        }
 
         handle.join().expect("server thread");
     }

@@ -15,6 +15,14 @@ const SERVICE_VERSION = "1.0.0";
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
+app.use("*", async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header("Cache-Control", "no-store");
+});
+
 app.get("/api/health", async (c) => {
   await c.env.DB.prepare("SELECT 1 AS ok").first();
   return c.json({

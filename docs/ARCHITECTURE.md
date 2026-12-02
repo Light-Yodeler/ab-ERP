@@ -413,14 +413,21 @@ CREATE TABLE IF NOT EXISTS invoice_bank_accounts (
 );
 ```
 
-### Skema Cloud Cloudflare D1 (`invoice-cloud/migrations/0001_init.sql`, 9 Tabel)
-Database D1 hanya menyimpan data terkait modul Invoice dan akun Cloud (tidak menyimpan `transactions`, `room_reservations`, `import_logs`, maupun `training_certificates`). Selain tabel `users` (dengan kolom `token_version` untuk invalidasi token saat ganti PIN), `invoice_settings`, `invoices`, `invoice_items`, `invoice_sequences`, `invoice_holds`, `invoice_catalog_items`, dan `invoice_bank_accounts` yang strukturnya selaras dengan SQLite lokal, D1 menambahkan tabel `invoice_assets`:
+### Skema Cloud Cloudflare D1 (`invoice-cloud/migrations/0001_init.sql` & `0002_login_rate_limit.sql`, 10 Tabel)
+Database D1 hanya menyimpan data terkait modul Invoice dan akun Cloud (tidak menyimpan `transactions`, `room_reservations`, `import_logs`, maupun `training_certificates`). Selain tabel `users` (dengan kolom `token_version` untuk invalidasi token saat ganti PIN), `invoice_settings`, `invoices`, `invoice_items`, `invoice_sequences`, `invoice_holds`, `invoice_catalog_items`, dan `invoice_bank_accounts` yang strukturnya selaras dengan SQLite lokal, D1 menambahkan tabel `invoice_assets` dan `login_attempts`:
 ```sql
 CREATE TABLE IF NOT EXISTS invoice_assets (
     asset_key TEXT PRIMARY KEY CHECK(asset_key IN ('logo', 'signature')),
     mime_type TEXT NOT NULL,
     data_base64 TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+);
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+    scope_key TEXT PRIMARY KEY,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    first_failed_at INTEGER NOT NULL,
+    locked_until INTEGER NOT NULL DEFAULT 0
 );
 ```
 

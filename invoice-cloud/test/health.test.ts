@@ -3,9 +3,13 @@ import { describe, expect, it } from "vitest";
 import { isValidIsoDate, nowWita } from "../src/time";
 
 describe("health, D1 schema, and time helpers", () => {
-  it("GET /api/health returns 200 with service metadata", async () => {
+  it("GET /api/health returns 200 with service metadata and security headers", async () => {
     const res = await SELF.fetch("https://example.com/api/health");
     expect(res.status).toBe(200);
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(res.headers.get("cache-control")).toBe("no-store");
     const body = (await res.json()) as {
       ok: boolean;
       service: string;
@@ -17,9 +21,10 @@ describe("health, D1 schema, and time helpers", () => {
     expect(body.version.length).toBeGreaterThan(0);
   });
 
-  it("applies all 9 tables from 0001_init.sql in D1", async () => {
+  it("applies all tables from 0001_init.sql and 0002_login_rate_limit.sql in D1", async () => {
     const expectedTables = [
       "users",
+      "login_attempts",
       "invoice_settings",
       "invoice_assets",
       "invoices",
