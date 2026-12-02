@@ -395,6 +395,47 @@
     if (cmd === 'export_certificate_pdf' || cmd === 'export_certificate_png') {
       return 'Berkas sertifikat berhasil diekspor (Mode Mock).';
     }
+    if (cmd === 'get_invoice_settings') {
+      return {
+        bank_name: 'Bank BRI',
+        bank_account_name: 'Muhammad Syahid Rama',
+        bank_account_number: '0191-0109-2262-508',
+        payment_note: 'Pembayaran dapat dilakukan di tempat atau melalui transfer ke rekening bank berikut:',
+        default_tax_rate: 10,
+        issued_city: 'Kuta',
+        signer_name: 'Agus Sumardi Wijaya',
+        signer_title: 'Manager',
+        signature_mode: 'digital',
+        has_custom_logo: false,
+        has_custom_signature: false,
+        logo_data_uri: '',
+        signature_data_uri: null,
+      };
+    }
+    if (cmd === 'get_next_invoice_no') {
+      const romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+      const y = args.year || new Date().getFullYear();
+      const mIdx = Math.max(1, Math.min(12, Number(args.month) || (new Date().getMonth() + 1))) - 1;
+      const code = args.invoiceType === 'restaurant' ? 'RST' : 'KMR';
+      return `INV/${code}/${romans[mIdx]}/${y}/001`;
+    }
+    if (cmd === 'get_invoice_years') {
+      return [String(new Date().getFullYear())];
+    }
+    if (cmd === 'get_invoices') {
+      return { items: [], total_count: 0, unpaid_count: 0, dp_count: 0, paid_count: 0, void_count: 0, page: args.page || 1, page_size: args.pageSize || 25, total_pages: 1 };
+    }
+    if (cmd === 'preview_invoice_svg') {
+      const p = args.payload || {};
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="297mm" viewBox="0 0 210 297"><rect x="0" y="0" width="210" height="297" fill="#FFFFFF"/><rect x="0" y="0" width="210" height="2.4" fill="#C67D24"/><text x="194" y="18" text-anchor="end" font-size="7" font-weight="700" fill="#111827">INVOICE</text><text x="20" y="58" font-size="4.5" font-weight="700" fill="#111827">${escapeHtml(p.bill_to || '[Nama Tamu]')}</text></svg>`;
+    }
+    if (cmd === 'print_invoice') {
+      window.print();
+      return;
+    }
+    if (cmd === 'export_invoice_pdf') {
+      return 'Berkas PDF invoice berhasil diekspor (Mode Mock).';
+    }
     throw new Error(`Perintah '${cmd}' belum didukung dalam mode mock.`);
   }
 
@@ -439,6 +480,30 @@
     certPreviewSeq: 0,
     certCleanSnapshot: '',
     certPreviewRow: null,
+    // Invoices Module State
+    invPage: 1,
+    invTotalPages: 1,
+    invPageSize: 25,
+    invFilterType: 'all',
+    invFilterStatus: 'all',
+    invFilterYear: 'all',
+    invSearch: '',
+    invEditingId: null,
+    invEditingStatus: 'unpaid',
+    invManualNo: false,
+    invInitialized: false,
+    invSettings: null,
+    invRows: [],
+    invItems: [],
+    invCatalogItems: [],
+    invBankAccounts: [],
+    invHolds: [],
+    invActiveHoldId: null,
+    invCleanSnapshot: '',
+    invPreviewTimer: null,
+    invPreviewSeq: 0,
+    invPreviewRow: null,
+    invLastAutoNights: 1,
     // Optimizer Module State
     optFilePath: null,
     optAnalysis: null,
@@ -613,6 +678,14 @@
       renderCertificateHistoryRows();
     }
 
+    const btnInvSettings = document.getElementById('btn-inv-settings');
+    if (btnInvSettings) {
+      btnInvSettings.classList.toggle('hidden', !isAdmin);
+    }
+    if (state.invInitialized) {
+      renderInvoiceHistoryRows();
+    }
+
     updateLedgerModeUI();
   }
 
@@ -718,11 +791,15 @@
   }
 
   async function logout() {
-    if (isCertFormDirty()) {
-      saveCertDraftToStorage();
+    const dirtyCert = isCertFormDirty();
+    const dirtyInv = isInvFormDirty();
+    if (dirtyCert || dirtyInv) {
+      if (dirtyCert) saveCertDraftToStorage();
+      if (dirtyInv) saveInvDraftToStorage();
+      const what = dirtyCert && dirtyInv ? 'sertifikat dan invoice' : (dirtyInv ? 'invoice' : 'sertifikat');
       const proceed = await appConfirm(
-        'Ada draf sertifikat yang belum disimpan ke database. Tetap keluar? (Draf tetap disimpan sementara di perangkat ini untuk akun Anda.)',
-        'Draf Sertifikat Belum Disimpan',
+        `Ada draf ${what} yang belum disimpan ke database. Tetap keluar? (Draf tetap disimpan sementara di perangkat ini untuk akun Anda.)`,
+        'Draf Belum Disimpan',
         'warning',
         'Tetap Keluar',
         'Kembali'
@@ -730,6 +807,7 @@
       if (!proceed) return;
     }
     resetCertificatesSessionState();
+    resetInvoicesSessionState();
     document.title = APP_DEFAULT_TITLE;
     if (isTauri) {
       invoke('set_window_title', { title: APP_DEFAULT_TITLE }).catch(() => {});
@@ -863,6 +941,8 @@
       await loadTourismData();
     } else if (state.activeTab === 'certificates') {
       await loadCertificatesModuleView();
+    } else if (state.activeTab === 'invoices') {
+      await loadInvoicesModuleView();
     }
   }
 
@@ -888,6 +968,10 @@
     const navCertBtn = document.getElementById('nav-tab-certificates');
     if (navCertBtn) {
       navCertBtn.classList.toggle('active', tabName === 'certificates');
+    }
+    const navInvBtn = document.getElementById('nav-tab-invoices');
+    if (navInvBtn) {
+      navInvBtn.classList.toggle('active', tabName === 'invoices');
     }
 
     // Highlight parent dropdown toggle
@@ -978,12 +1062,20 @@
       });
     });
 
-    // Direct Top-Level Nav Buttons (Sertifikat Training)
+    // Direct Top-Level Nav Buttons (Sertifikat Training & Invoice)
     const navCertBtn = document.getElementById('nav-tab-certificates');
     if (navCertBtn) {
       navCertBtn.addEventListener('click', async () => {
         closeAllDropdowns();
         switchTab('certificates');
+        await loadActiveView();
+      });
+    }
+    const navInvBtn = document.getElementById('nav-tab-invoices');
+    if (navInvBtn) {
+      navInvBtn.addEventListener('click', async () => {
+        closeAllDropdowns();
+        switchTab('invoices');
         await loadActiveView();
       });
     }
@@ -2918,6 +3010,9 @@
           if (state.certInitialized) {
             await refreshCertPreview(state.certPreviewRow ? rowToCertificateRenderPayload(state.certPreviewRow) : null);
           }
+          if (state.invInitialized) {
+            await refreshInvPreview(state.invPreviewRow ? rowToInvoiceRenderPayload(state.invPreviewRow) : null);
+          }
         } catch (err) {
           appError(`Gagal: ${err}`, 'Gagal');
         }
@@ -2999,6 +3094,8 @@
     if (loginSub) loginSub.textContent = clean;
     const certNote = document.getElementById('cert-property-note');
     if (certNote) certNote.textContent = `Properti: ${clean.toUpperCase()}`;
+    const invNote = document.getElementById('inv-property-note');
+    if (invNote) invNote.textContent = `Properti: ${clean.toUpperCase()}`;
   }
 
   async function loadSettingsData() {
@@ -3097,6 +3194,7 @@
     if (btnTriggerPrint) {
       btnTriggerPrint.addEventListener('click', async () => {
         cleanupCertificatePrintMode();
+        cleanupInvoicePrintMode();
         const docNum = state.currentRecap?.document_number;
         const reportTitle = getCleanReportFileName(docNum) || document.title;
         document.title = reportTitle;
@@ -3114,7 +3212,12 @@
     }
 
     window.addEventListener('beforeprint', () => {
-      if (document.body.classList.contains('printing-certificate')) return;
+      if (
+        document.body.classList.contains('printing-certificate') ||
+        document.body.classList.contains('printing-invoice')
+      ) {
+        return;
+      }
       const docNum = state.currentRecap?.document_number;
       if (docNum) {
         const cleanTitle = getCleanReportFileName(docNum);
@@ -3131,6 +3234,13 @@
         document.body.classList.contains('printing-certificate')
       ) {
         cleanupCertificatePrintMode();
+        return;
+      }
+      if (
+        document.documentElement.classList.contains('printing-invoice') ||
+        document.body.classList.contains('printing-invoice')
+      ) {
+        cleanupInvoicePrintMode();
         return;
       }
       const modal = document.getElementById('modal-print');
@@ -5539,10 +5649,2181 @@
     initCertCatalogDialog();
   }
 
+  // =========================================================================
+  // 11. Module 6: Pembuatan & Arsip Invoice Kamar & Resto (FEAT-11, Standalone)
+  // =========================================================================
+  const INV_MAX_ITEMS = 25;
+  let invPrintFallbackCleanup = null;
+
+  function getInvDraftStorageKey() {
+    const user = state.currentUser?.username || 'default';
+    return `anda_erp_inv_draft_${user}`;
+  }
+
+  function serializeInvFormSnapshot() {
+    const raw = (id) => document.getElementById(id)?.value?.trim() || '';
+    const isRoom = getSelectedInvType() === 'room';
+    return JSON.stringify({
+      invoice_type: isRoom ? 'room' : 'restaurant',
+      bill_to: raw('inv-bill-to'),
+      bill_to_contact: raw('inv-contact'),
+      issue_date: raw('inv-issue-date'),
+      payment_due: raw('inv-payment-due'),
+      check_in_date: isRoom ? raw('inv-checkin') : '',
+      check_out_date: isRoom ? raw('inv-checkout') : '',
+      event_date: !isRoom ? raw('inv-event-date') : '',
+      discount_type: raw('inv-discount-type') || 'none',
+      discount_value: Number(document.getElementById('inv-discount-value')?.value) || 0,
+      tax_enabled: Boolean(document.getElementById('inv-tax-enabled')?.checked),
+      tax_rate: Number(document.getElementById('inv-tax-rate')?.value) || 0,
+      down_payment: Number(document.getElementById('inv-down-payment')?.value) || 0,
+      signature_mode: raw('inv-signature-mode') || 'digital',
+      bank_sel: raw('inv-bank-account'),
+      notes: raw('inv-notes'),
+      items: (state.invItems || []).map((it) => ({
+        description: String(it.description || '').trim(),
+        qty: Number(it.qty) || 1,
+        duration: it.duration ?? null,
+        unit_price: Number(it.unit_price) || 0,
+      })),
+    });
+  }
+
+  function isInvFormDirty() {
+    return Boolean(
+      state.invInitialized &&
+        state.invCleanSnapshot &&
+        serializeInvFormSnapshot() !== state.invCleanSnapshot
+    );
+  }
+
+  function syncInvDirtyUI() {
+    const badge = document.getElementById('inv-dirty-badge');
+    const dirty = isInvFormDirty();
+    if (badge) badge.classList.toggle('hidden', !dirty);
+    if (!state.invInitialized) return;
+    if (dirty) {
+      saveInvDraftToStorage();
+    } else {
+      clearInvDraftFromStorage();
+    }
+  }
+
+  function markInvFormClean() {
+    state.invCleanSnapshot = serializeInvFormSnapshot();
+    const badge = document.getElementById('inv-dirty-badge');
+    if (badge) badge.classList.add('hidden');
+    clearInvDraftFromStorage();
+  }
+
+  function clearInvDraftFromStorage() {
+    try {
+      localStorage.removeItem(getInvDraftStorageKey());
+    } catch (err) {
+      console.warn('Gagal menghapus draf invoice:', err);
+    }
+  }
+
+  function collectInvDraftBlob() {
+    const payload = collectInvFormPayload({ forCreate: !state.invEditingId });
+    return {
+      version: 1,
+      savedAt: new Date().toISOString(),
+      editingId: state.invEditingId,
+      editingStatus: state.invEditingStatus,
+      editingNo: document.getElementById('inv-no')?.value?.trim() || '',
+      manualNo: state.invManualNo,
+      activeHoldId: state.invActiveHoldId,
+      bankSelectVal: document.getElementById('inv-bank-account')?.value || '',
+      fields: payload,
+    };
+  }
+
+  function saveInvDraftToStorage() {
+    if (!state.invInitialized || !isInvFormDirty()) return;
+    try {
+      localStorage.setItem(getInvDraftStorageKey(), JSON.stringify(collectInvDraftBlob()));
+    } catch (err) {
+      console.warn('Gagal menyimpan draf invoice:', err);
+    }
+  }
+
+  function loadInvDraftFromStorage() {
+    try {
+      const raw = localStorage.getItem(getInvDraftStorageKey());
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.version === 1 && parsed?.fields && typeof parsed.fields === 'object') {
+        return parsed;
+      }
+    } catch (err) {
+      console.warn('Gagal membaca draf invoice tersimpan:', err);
+    }
+    return null;
+  }
+
+  async function confirmDiscardInvDraftIfDirty(actionLabel = 'melanjutkan') {
+    if (!isInvFormDirty()) return true;
+    return appConfirm(
+      `Formulir invoice saat ini memiliki perubahan yang belum disimpan. Yakin ingin ${actionLabel} dan mengganti isi formulir?`,
+      'Perubahan Invoice Belum Disimpan',
+      'warning',
+      'Lanjutkan',
+      'Batal'
+    );
+  }
+
+  function getSelectedInvBankDetails() {
+    const sel = document.getElementById('inv-bank-account');
+    const val = sel?.value || '';
+    if (val.startsWith('bank:')) {
+      const id = parseInt(val.slice(5), 10);
+      const found = (state.invBankAccounts || []).find((b) => b.id === id);
+      if (found) {
+        return {
+          bank_name: found.bank_name,
+          bank_account_name: found.account_name,
+          bank_account_number: found.account_number,
+        };
+      }
+    }
+    if (val === 'custom' && sel) {
+      const opt = sel.options[sel.selectedIndex];
+      if (opt?.dataset?.bankName) {
+        return {
+          bank_name: opt.dataset.bankName,
+          bank_account_name: opt.dataset.accountName || '',
+          bank_account_number: opt.dataset.accountNumber || '',
+        };
+      }
+    }
+    const def = (state.invBankAccounts || []).find((b) => b.is_default) || state.invBankAccounts?.[0];
+    if (def) {
+      return {
+        bank_name: def.bank_name,
+        bank_account_name: def.account_name,
+        bank_account_number: def.account_number,
+      };
+    }
+    return {
+      bank_name: state.invSettings?.bank_name || null,
+      bank_account_name: state.invSettings?.bank_account_name || null,
+      bank_account_number: state.invSettings?.bank_account_number || null,
+    };
+  }
+
+  function populateInvBankSelect(preferred = null) {
+    const sel = document.getElementById('inv-bank-account');
+    if (!sel) return;
+    const banks = state.invBankAccounts || [];
+    sel.innerHTML = '';
+
+    banks.forEach((b) => {
+      const opt = document.createElement('option');
+      opt.value = `bank:${b.id}`;
+      opt.textContent = `${b.bank_name} - ${b.account_number}${b.is_default ? ' (Utama)' : ''}`;
+      sel.appendChild(opt);
+    });
+
+    if (preferred?.bank_name && preferred?.bank_account_number) {
+      const match = banks.find(
+        (b) =>
+          b.bank_name.toLowerCase() === String(preferred.bank_name).trim().toLowerCase() &&
+          b.account_number.toLowerCase() === String(preferred.bank_account_number).trim().toLowerCase()
+      );
+      if (match) {
+        sel.value = `bank:${match.id}`;
+        return;
+      }
+      const customOpt = document.createElement('option');
+      customOpt.value = 'custom';
+      customOpt.textContent = `${preferred.bank_name} - ${preferred.bank_account_number} (Tersimpan)`;
+      customOpt.dataset.bankName = preferred.bank_name;
+      customOpt.dataset.accountName = preferred.bank_account_name || '';
+      customOpt.dataset.accountNumber = preferred.bank_account_number;
+      sel.appendChild(customOpt);
+      sel.value = 'custom';
+      return;
+    }
+
+    const def = banks.find((b) => b.is_default) || banks[0];
+    if (def) {
+      sel.value = `bank:${def.id}`;
+    } else if (state.invSettings) {
+      const fallbackOpt = document.createElement('option');
+      fallbackOpt.value = 'custom';
+      fallbackOpt.textContent = `${state.invSettings.bank_name} - ${state.invSettings.bank_account_number}`;
+      fallbackOpt.dataset.bankName = state.invSettings.bank_name;
+      fallbackOpt.dataset.accountName = state.invSettings.bank_account_name;
+      fallbackOpt.dataset.accountNumber = state.invSettings.bank_account_number;
+      sel.appendChild(fallbackOpt);
+      sel.value = 'custom';
+    }
+  }
+
+  function populateInvCatalogPickers() {
+    const type = getSelectedInvType();
+    const filtered = (state.invCatalogItems || []).filter((it) => it.item_type === type);
+
+    const picker = document.getElementById('inv-catalog-picker');
+    if (picker) {
+      picker.innerHTML = '';
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = filtered.length
+        ? `+ Pilih Item ${type === 'room' ? 'Kamar' : 'Resto'} (${filtered.length})`
+        : '+ Katalog Kosong (Kelola)';
+      picker.appendChild(placeholder);
+      filtered.forEach((it) => {
+        const opt = document.createElement('option');
+        opt.value = String(it.id);
+        opt.textContent = `${it.name} (${formatRupiah(it.unit_price)})`;
+        picker.appendChild(opt);
+      });
+    }
+
+    const datalist = document.getElementById('inv-catalog-datalist');
+    if (datalist) {
+      datalist.innerHTML = '';
+      filtered.forEach((it) => {
+        const opt = document.createElement('option');
+        opt.value = it.name;
+        opt.label = formatRupiah(it.unit_price);
+        datalist.appendChild(opt);
+      });
+    }
+  }
+
+  function renderInvHoldsPanel() {
+    const panel = document.getElementById('inv-holds-panel');
+    const list = document.getElementById('inv-holds-list');
+    const title = document.getElementById('inv-holds-title');
+    if (!panel || !list) return;
+
+    const holds = state.invHolds || [];
+    panel.classList.toggle('hidden', holds.length === 0);
+    if (title) title.textContent = `Daftar Invoice Ditahan / Hold (${holds.length})`;
+    if (holds.length === 0) {
+      list.innerHTML = '';
+      return;
+    }
+
+    list.innerHTML = holds.map((h) => {
+      const isRoom = h.invoice_type === 'room';
+      const typePill = isRoom
+        ? '<span class="inv-type-pill is-room">Kamar</span>'
+        : '<span class="inv-type-pill is-restaurant">Resto</span>';
+      const guest = (h.bill_to || '').trim() || '(Tanpa Nama Tamu)';
+      const isActive = state.invActiveHoldId === h.id;
+      return `
+        <div class="inv-hold-row">
+          <div class="inv-hold-info">
+            ${typePill}
+            <strong>${escapeHtml(guest)}</strong>
+            <span class="font-mono text-muted">${escapeHtml(formatRupiah(h.total_amount))}</span>
+            ${isActive ? '<span class="inv-status-pill is-dp">Sedang Dibuka</span>' : ''}
+          </div>
+          <div class="inv-hold-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-hold-action="resume" data-id="${escapeHtml(h.id)}">Lanjutkan</button>
+            <button type="button" class="btn btn-danger btn-sm" data-hold-action="delete" data-id="${escapeHtml(h.id)}">Hapus</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  async function refreshInvCatalogAndBanks({ preferredBank = null } = {}) {
+    try {
+      const [items, banks] = await Promise.all([
+        invoke('get_invoice_catalog_items', { itemType: null }),
+        invoke('get_invoice_bank_accounts'),
+      ]);
+      state.invCatalogItems = items || [];
+      state.invBankAccounts = banks || [];
+      populateInvCatalogPickers();
+      populateInvBankSelect(preferredBank);
+    } catch (err) {
+      console.warn('Gagal memuat katalog item/bank invoice:', err);
+    }
+  }
+
+  async function refreshInvHolds() {
+    try {
+      state.invHolds = (await invoke('get_invoice_holds')) || [];
+      renderInvHoldsPanel();
+    } catch (err) {
+      console.warn('Gagal memuat daftar invoice hold:', err);
+    }
+  }
+
+  function showInvStatus(message, type = 'info') {
+    const el = document.getElementById('inv-status-live');
+    if (!el) return;
+    if (!message) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.className = `cert-status-line ${type}`;
+    el.textContent = message;
+  }
+
+  function clearInvFormErrors() {
+    const errEl = document.getElementById('inv-form-error');
+    if (errEl) {
+      errEl.classList.add('hidden');
+      errEl.textContent = '';
+    }
+    document.querySelectorAll('#form-invoice .user-invalid-fallback').forEach((el) => {
+      el.classList.remove('user-invalid-fallback');
+      el.setAttribute('aria-invalid', 'false');
+    });
+  }
+
+  function showInvFormError(message, fieldEl = null) {
+    clearInvFormErrors();
+    const errEl = document.getElementById('inv-form-error');
+    if (errEl) {
+      errEl.textContent = message;
+      errEl.classList.remove('hidden');
+    }
+    showInvStatus(message, 'error');
+    if (fieldEl && typeof fieldEl.focus === 'function') {
+      fieldEl.classList.add('user-invalid-fallback');
+      fieldEl.setAttribute('aria-invalid', 'true');
+      fieldEl.focus();
+    } else if (errEl) {
+      errEl.focus();
+    }
+  }
+
+  function formatInvDateIndo(iso) {
+    const clean = String(iso || '').trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(clean);
+    if (!m) return clean || '-';
+    return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+
+  function computeDiffDays(startIso, endIso) {
+    const s = String(startIso || '').trim();
+    const e = String(endIso || '').trim();
+    if (!s || !e) return 1;
+    const msS = Date.parse(`${s}T00:00:00Z`);
+    const msE = Date.parse(`${e}T00:00:00Z`);
+    if (Number.isNaN(msS) || Number.isNaN(msE)) return 1;
+    const diff = Math.round((msE - msS) / 86400000);
+    return diff > 0 ? diff : 1;
+  }
+
+  function getSelectedInvType() {
+    return document.getElementById('inv-type')?.value === 'restaurant' ? 'restaurant' : 'room';
+  }
+
+  function setSelectedInvType(nextType, { refreshNo = true } = {}) {
+    const type = nextType === 'restaurant' ? 'restaurant' : 'room';
+    const hidden = document.getElementById('inv-type');
+    if (hidden) hidden.value = type;
+
+    document.querySelectorAll('.inv-type-btn').forEach((btn) => {
+      const isMatch = btn.dataset.invType === type;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+    });
+
+    const roomDatesRow = document.getElementById('inv-room-dates-row');
+    const restoDateRow = document.getElementById('inv-resto-date-row');
+    const noHint = document.getElementById('inv-no-hint');
+    const noInput = document.getElementById('inv-no');
+
+    if (roomDatesRow) roomDatesRow.classList.toggle('hidden', type !== 'room');
+    if (restoDateRow) restoDateRow.classList.toggle('hidden', type === 'room');
+    if (noHint) {
+      noHint.textContent = type === 'room'
+        ? 'Format otomatis: INV/KMR/XII/2026/001 (terkunci setelah disimpan).'
+        : 'Format otomatis: INV/RST/XII/2026/001 (terkunci setelah disimpan).';
+    }
+    if (noInput && !state.invEditingId) {
+      noInput.placeholder = type === 'room' ? 'INV/KMR/XII/2026/001' : 'INV/RST/XII/2026/001';
+    }
+
+    if (type === 'room') {
+      const nights = computeDiffDays(
+        document.getElementById('inv-checkin')?.value,
+        document.getElementById('inv-checkout')?.value
+      );
+      state.invItems.forEach((it) => {
+        if (!it.duration || Number(it.duration) <= 0) {
+          it.duration = nights;
+        }
+      });
+    } else {
+      state.invItems.forEach((it) => {
+        if (!it.durationManual) {
+          it.duration = null;
+        }
+      });
+    }
+
+    renderInvItemRows();
+    populateInvCatalogPickers();
+    recalcInvSummaryUI();
+    if (refreshNo && !state.invEditingId && !state.invManualNo) {
+      refreshNextInvNoIfAuto();
+    }
+  }
+
+  function renderInvItemRows() {
+    const listEl = document.getElementById('inv-items-list');
+    const btnAdd = document.getElementById('btn-inv-add-item');
+    if (!listEl) return;
+
+    const isRoom = getSelectedInvType() === 'room';
+    const durLabel = isRoom ? 'Malam' : 'Hari';
+    if (!Array.isArray(state.invItems) || state.invItems.length === 0) {
+      state.invItems = [{
+        description: '',
+        qty: 1,
+        duration: isRoom ? state.invLastAutoNights || 1 : null,
+        unit_price: 0,
+        durationManual: false,
+      }];
+    }
+
+    listEl.innerHTML = state.invItems.map((it, idx) => {
+      const qtyVal = Number(it.qty) > 0 ? Number(it.qty) : 1;
+      const durVal = it.duration !== null && it.duration !== undefined && Number(it.duration) > 0
+        ? Number(it.duration)
+        : (isRoom ? 1 : '');
+      const priceVal = Number(it.unit_price) >= 0 ? Number(it.unit_price) : 0;
+      const mult = isRoom ? (Number(durVal) || 1) : (durVal ? Number(durVal) : 1);
+      const lineTotal = Math.round(qtyVal * mult * priceVal);
+      const rowNum = idx + 1;
+
+      return `
+        <div class="inv-item-card" data-inv-item-idx="${idx}">
+          <div class="inv-item-top-row">
+            <span class="inv-item-index font-mono">#${rowNum}</span>
+            <input type="text" class="cert-field-control inv-item-desc"
+              list="inv-catalog-datalist"
+              aria-label="Deskripsi item baris #${rowNum}"
+              placeholder="${isRoom ? 'Nama kamar / layanan' : 'Nama menu / paket resto'}"
+              value="${escapeHtml(it.description || '')}">
+            <button type="button" class="btn btn-secondary btn-sm inv-item-remove-btn"
+              data-action="remove-inv-item" data-idx="${idx}"
+              aria-label="Hapus item baris #${rowNum}"
+              title="Hapus baris #${rowNum}" ${state.invItems.length <= 1 ? 'disabled' : ''}>
+              <span aria-hidden="true">&times;</span>
+            </button>
+          </div>
+          <div class="inv-item-metrics-row">
+            <div class="inv-item-metric">
+              <span class="inv-item-mini-label">Qty</span>
+              <input type="number" class="cert-field-control font-mono inv-item-qty"
+                aria-label="Qty item baris #${rowNum}"
+                style="text-align: center;" min="0.5" step="any"
+                value="${escapeHtml(qtyVal)}">
+            </div>
+            <div class="inv-item-metric">
+              <span class="inv-item-mini-label">${durLabel}</span>
+              <input type="number" class="cert-field-control font-mono inv-item-dur"
+                aria-label="${durLabel} item baris #${rowNum}"
+                style="text-align: center;" min="${isRoom ? '1' : '0'}" step="any"
+                placeholder="${isRoom ? '1' : '-'}"
+                value="${escapeHtml(durVal)}">
+            </div>
+            <div class="inv-item-metric">
+              <span class="inv-item-mini-label">Harga (Rp)</span>
+              <input type="number" class="cert-field-control font-mono inv-item-price"
+                aria-label="Harga satuan item baris #${rowNum}"
+                style="text-align: right;" min="0" step="1000"
+                value="${escapeHtml(priceVal)}">
+            </div>
+            <div class="inv-item-metric">
+              <span class="inv-item-mini-label">Subtotal</span>
+              <div class="font-mono inv-item-subtotal-val inv-item-line-total">${escapeHtml(formatRupiah(lineTotal))}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    if (btnAdd) {
+      btnAdd.disabled = state.invItems.length >= INV_MAX_ITEMS;
+    }
+  }
+
+  function computeClientInvTotals() {
+    const isRoom = getSelectedInvType() === 'room';
+    let subtotal = 0;
+    (state.invItems || []).forEach((it) => {
+      const qty = Math.max(0, Number(it.qty) || 0);
+      const durNum = it.duration !== null && it.duration !== undefined ? Number(it.duration) : 0;
+      const mult = isRoom ? Math.max(1, durNum || 1) : (durNum > 0 ? durNum : 1);
+      const price = Math.max(0, Math.round(Number(it.unit_price) || 0));
+      subtotal += Math.round(qty * mult * price);
+    });
+
+    const discType = document.getElementById('inv-discount-type')?.value || 'none';
+    const discRaw = Math.max(0, Number(document.getElementById('inv-discount-value')?.value) || 0);
+    let discountAmount = 0;
+    if (discType === 'percent') {
+      discountAmount = Math.round(subtotal * Math.min(100, discRaw) / 100);
+    } else if (discType === 'amount') {
+      discountAmount = Math.min(subtotal, Math.round(discRaw));
+    }
+
+    const taxEnabled = Boolean(document.getElementById('inv-tax-enabled')?.checked);
+    const taxRate = Math.max(0, Math.min(100, Number(document.getElementById('inv-tax-rate')?.value) || 0));
+    const taxBase = Math.max(0, subtotal - discountAmount);
+    const taxAmount = taxEnabled ? Math.round(taxBase * taxRate / 100) : 0;
+    const totalAmount = taxBase + taxAmount;
+
+    const dpRaw = Math.max(0, Math.round(Number(document.getElementById('inv-down-payment')?.value) || 0));
+    const downPayment = Math.min(totalAmount, dpRaw);
+    const balanceDue = Math.max(0, totalAmount - downPayment);
+
+    return { subtotal, discType, discRaw, discountAmount, taxEnabled, taxRate, taxAmount, totalAmount, downPayment, balanceDue };
+  }
+
+  function recalcInvSummaryUI() {
+    const t = computeClientInvTotals();
+    const discValEl = document.getElementById('inv-discount-value');
+    const taxRateEl = document.getElementById('inv-tax-rate');
+    if (discValEl) discValEl.disabled = t.discType === 'none';
+    if (taxRateEl) taxRateEl.disabled = !t.taxEnabled;
+
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    setText('inv-sum-subtotal', formatRupiah(t.subtotal));
+    setText('inv-sum-discount-label', t.discType === 'percent' ? `Diskon (${t.discRaw}%)` : 'Diskon');
+    setText('inv-sum-discount', `-${formatRupiah(t.discountAmount)}`);
+    setText('inv-sum-tax-label', `Pajak / PB1 (${t.taxRate}%)`);
+    setText('inv-sum-tax', formatRupiah(t.taxAmount));
+    setText('inv-sum-total', formatRupiah(t.totalAmount));
+    setText('inv-sum-dp', `-${formatRupiah(t.downPayment)}`);
+    setText('inv-sum-balance', formatRupiah(t.balanceDue));
+
+    document.getElementById('inv-sum-discount-row')?.classList.toggle('hidden', t.discountAmount <= 0);
+    document.getElementById('inv-sum-tax-row')?.classList.toggle('hidden', !t.taxEnabled);
+    document.getElementById('inv-sum-dp-row')?.classList.toggle('hidden', t.downPayment <= 0);
+    document.getElementById('inv-summary-due-box')?.classList.toggle('is-paid', t.totalAmount > 0 && t.balanceDue <= 0);
+
+    const markPaidBtn = document.getElementById('btn-inv-mark-paid');
+    if (markPaidBtn) markPaidBtn.disabled = t.totalAmount <= 0;
+
+    return t;
+  }
+
+  function collectInvFormPayload({ forCreate = false, previewStatus = null } = {}) {
+    const isRoom = getSelectedInvType() === 'room';
+    const rawNo = (document.getElementById('inv-no')?.value || '').trim();
+    const items = (state.invItems || []).map((it) => ({
+      description: String(it.description || '').trim(),
+      qty: Number(it.qty) || 1,
+      duration: isRoom
+        ? Math.max(1, Number(it.duration) || 1)
+        : (it.duration !== null && it.duration !== undefined && Number(it.duration) > 0
+          ? Number(it.duration)
+          : null),
+      unit_price: Math.max(0, Number(it.unit_price) || 0),
+    }));
+
+    const bank = getSelectedInvBankDetails();
+
+    return {
+      invoice_no: forCreate && !state.invManualNo ? null : (rawNo || null),
+      invoice_type: isRoom ? 'room' : 'restaurant',
+      bill_to: (document.getElementById('inv-bill-to')?.value || '').trim(),
+      bill_to_contact: (document.getElementById('inv-contact')?.value || '').trim() || null,
+      issue_date: (document.getElementById('inv-issue-date')?.value || '').trim(),
+      payment_due: (document.getElementById('inv-payment-due')?.value || '').trim(),
+      check_in_date: isRoom ? ((document.getElementById('inv-checkin')?.value || '').trim() || null) : null,
+      check_out_date: isRoom ? ((document.getElementById('inv-checkout')?.value || '').trim() || null) : null,
+      event_date: !isRoom ? ((document.getElementById('inv-event-date')?.value || '').trim() || null) : null,
+      discount_type: document.getElementById('inv-discount-type')?.value || 'none',
+      discount_value: Math.max(0, Number(document.getElementById('inv-discount-value')?.value) || 0),
+      tax_enabled: Boolean(document.getElementById('inv-tax-enabled')?.checked),
+      tax_rate: Math.max(0, Number(document.getElementById('inv-tax-rate')?.value) || 0),
+      down_payment: Math.max(0, Number(document.getElementById('inv-down-payment')?.value) || 0),
+      notes: (document.getElementById('inv-notes')?.value || '').trim() || null,
+      signature_mode: document.getElementById('inv-signature-mode')?.value || state.invSettings?.signature_mode || 'digital',
+      signer_name: state.invEditingId ? undefined : null,
+      signer_title: state.invEditingId ? undefined : null,
+      issued_city: state.invEditingId ? undefined : null,
+      bank_name: bank.bank_name,
+      bank_account_name: bank.bank_account_name,
+      bank_account_number: bank.bank_account_number,
+      status: previewStatus,
+      items,
+    };
+  }
+
+  function rowToInvoiceRenderPayload(row) {
+    return {
+      invoice_no: row.invoice_no,
+      invoice_type: row.invoice_type,
+      bill_to: row.bill_to,
+      bill_to_contact: row.bill_to_contact || null,
+      issue_date: row.issue_date,
+      payment_due: row.payment_due,
+      check_in_date: row.check_in_date || null,
+      check_out_date: row.check_out_date || null,
+      event_date: row.event_date || null,
+      discount_type: row.discount_type || 'none',
+      discount_value: Number(row.discount_value) || 0,
+      tax_enabled: Boolean(row.tax_enabled),
+      tax_rate: Number(row.tax_rate) || 0,
+      down_payment: Number(row.down_payment) || 0,
+      notes: row.notes || null,
+      signature_mode: row.signature_mode || 'digital',
+      signer_name: row.signer_name || null,
+      signer_title: row.signer_title || null,
+      issued_city: row.issued_city || null,
+      status: row.status || 'unpaid',
+      bank_name: row.bank_name || null,
+      bank_account_name: row.bank_account_name || null,
+      bank_account_number: row.bank_account_number || null,
+      payment_note: row.payment_note || null,
+      items: (row.items || []).map((it) => ({
+        description: it.description,
+        qty: it.qty,
+        duration: it.duration ?? null,
+        unit_price: it.unit_price,
+      })),
+    };
+  }
+
+  function scheduleInvPreview(immediate = false) {
+    clearTimeout(state.invPreviewTimer);
+    if (immediate) {
+      refreshInvPreview();
+    } else {
+      state.invPreviewTimer = setTimeout(refreshInvPreview, 150);
+    }
+  }
+
+  async function refreshInvPreview(explicitPayload = null) {
+    const container = document.getElementById('inv-preview-container');
+    if (!container) return;
+    if (!explicitPayload && state.invPreviewRow) {
+      return;
+    }
+
+    const seq = ++state.invPreviewSeq;
+    if (!container.querySelector('svg')) {
+      container.innerHTML = '<div class="inv-preview-loading">Memuat pratinjau invoice...</div>';
+    }
+    const payload = explicitPayload || collectInvFormPayload({
+      previewStatus: state.invEditingId ? state.invEditingStatus : null,
+    });
+    try {
+      const svg = await invoke('preview_invoice_svg', { payload });
+      if (seq !== state.invPreviewSeq) return;
+      container.innerHTML = svg;
+    } catch (err) {
+      if (seq !== state.invPreviewSeq) return;
+      container.innerHTML = `<div class="p-4 text-center text-muted">Gagal memuat pratinjau invoice: ${escapeHtml(err)}</div>`;
+    }
+  }
+
+  function enterInvArchivePreviewMode(row) {
+    state.invPreviewRow = row;
+    const banner = document.getElementById('inv-archive-preview-banner');
+    const label = document.getElementById('inv-archive-preview-label');
+    if (label) {
+      label.textContent = `Pratinjau Arsip: ${row.invoice_no} (${row.bill_to}) - perubahan formulir tetap aman.`;
+    }
+    if (banner) banner.classList.remove('hidden');
+    refreshInvPreview(rowToInvoiceRenderPayload(row));
+  }
+
+  function exitInvArchivePreviewMode({ skipPreview = false } = {}) {
+    if (!state.invPreviewRow) return;
+    state.invPreviewRow = null;
+    document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
+    if (!skipPreview) {
+      refreshInvPreview();
+    }
+  }
+
+  async function refreshNextInvNoIfAuto() {
+    if (state.invEditingId || state.invManualNo) return;
+    const issueVal = (document.getElementById('inv-issue-date')?.value || '').trim();
+    const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(issueVal);
+    const now = new Date();
+    const year = parts ? parseInt(parts[1], 10) : now.getFullYear();
+    const month = parts ? parseInt(parts[2], 10) : (now.getMonth() + 1);
+    const invType = getSelectedInvType();
+    try {
+      const nextNo = await invoke('get_next_invoice_no', { invoiceType: invType, year, month });
+      const noInput = document.getElementById('inv-no');
+      if (noInput && !state.invManualNo && !state.invEditingId) {
+        noInput.value = nextNo;
+        scheduleInvPreview(true);
+      }
+    } catch (err) {
+      console.warn('Gagal mengambil nomor invoice otomatis:', err);
+    }
+  }
+
+  function setInvEditLockUi(locked, row = null) {
+    const noInput = document.getElementById('inv-no');
+    const btnAuto = document.getElementById('btn-inv-auto-no');
+    const editBanner = document.getElementById('inv-edit-banner');
+    const editLabel = document.getElementById('inv-edit-label');
+    const heading = document.getElementById('inv-form-heading');
+    const btnSave = document.getElementById('btn-inv-save');
+    const btnHold = document.getElementById('btn-inv-hold');
+    const btnDup = document.getElementById('btn-inv-duplicate');
+
+    document.querySelectorAll('.inv-type-btn').forEach((btn) => {
+      btn.disabled = locked;
+    });
+    if (noInput) noInput.readOnly = locked;
+    if (btnAuto) btnAuto.disabled = locked;
+
+    if (locked && row) {
+      if (editLabel) editLabel.textContent = `Mode Edit: ${row.invoice_no} (Nomor & Tipe terkunci)`;
+      editBanner?.classList.remove('hidden');
+      if (heading) heading.textContent = `Edit Invoice ${row.invoice_no}`;
+      if (btnSave) btnSave.textContent = 'Simpan Perubahan';
+      btnHold?.classList.add('hidden');
+      btnDup?.classList.remove('hidden');
+    } else {
+      editBanner?.classList.add('hidden');
+      if (heading) heading.textContent = 'Buat Invoice Baru';
+      if (btnSave) btnSave.textContent = 'Simpan Invoice';
+      btnHold?.classList.remove('hidden');
+      btnDup?.classList.add('hidden');
+    }
+  }
+
+  function resetInvoiceForm({ keepType = true, markClean = true } = {}) {
+    const prevType = keepType ? getSelectedInvType() : 'room';
+    state.invEditingId = null;
+    state.invEditingStatus = 'unpaid';
+    state.invManualNo = false;
+    state.invActiveHoldId = null;
+    setInvEditLockUi(false);
+
+    const today = getSystemLocalDateStr();
+    const tomorrowDate = new Date();
+    tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+    const tomorrow = `${tomorrowDate.getFullYear()}-${String(tomorrowDate.getMonth() + 1).padStart(2, '0')}-${String(tomorrowDate.getDate()).padStart(2, '0')}`;
+
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v;
+    };
+    setVal('inv-no', '');
+    setVal('inv-bill-to', '');
+    setVal('inv-contact', '');
+    setVal('inv-issue-date', today);
+    setVal('inv-payment-due', today);
+    setVal('inv-checkin', today);
+    setVal('inv-checkout', tomorrow);
+    setVal('inv-event-date', today);
+    setVal('inv-discount-type', 'none');
+    setVal('inv-discount-value', '0');
+    setVal('inv-down-payment', '0');
+    setVal('inv-notes', '');
+
+    const taxChk = document.getElementById('inv-tax-enabled');
+    if (taxChk) taxChk.checked = false;
+    setVal('inv-tax-rate', String(state.invSettings?.default_tax_rate ?? 10));
+    setVal('inv-signature-mode', state.invSettings?.signature_mode || 'digital');
+    populateInvBankSelect();
+
+    state.invLastAutoNights = 1;
+    state.invItems = [{
+      description: '',
+      qty: 1,
+      duration: prevType === 'room' ? 1 : null,
+      unit_price: 0,
+      durationManual: false,
+    }];
+
+    setSelectedInvType(prevType, { refreshNo: true });
+    exitInvArchivePreviewMode({ skipPreview: true });
+    clearInvFormErrors();
+    renderInvHoldsPanel();
+    if (markClean) markInvFormClean();
+    showInvStatus('');
+  }
+
+  function applyInvDraftToForm(draft, { markClean = false } = {}) {
+    const f = draft?.fields || {};
+    exitInvArchivePreviewMode({ skipPreview: true });
+    const isEdit = Boolean(draft?.editingId);
+    state.invEditingId = isEdit ? draft.editingId : null;
+    state.invEditingStatus = draft?.editingStatus || 'unpaid';
+    state.invManualNo = Boolean(draft?.manualNo || isEdit);
+    state.invActiveHoldId = draft?.activeHoldId || null;
+
+    if (isEdit) {
+      setInvEditLockUi(true, { invoice_no: draft.editingNo || f.invoice_no || '' });
+    } else {
+      setInvEditLockUi(false);
+    }
+
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v ?? '';
+    };
+    const type = f.invoice_type === 'restaurant' ? 'restaurant' : 'room';
+    setVal('inv-type', type);
+    setVal('inv-no', (draft?.manualNo || isEdit) ? (f.invoice_no || draft.editingNo || '') : '');
+    setVal('inv-bill-to', f.bill_to || '');
+    setVal('inv-contact', f.bill_to_contact || '');
+    setVal('inv-issue-date', f.issue_date || getSystemLocalDateStr());
+    setVal('inv-payment-due', f.payment_due || getSystemLocalDateStr());
+    setVal('inv-checkin', f.check_in_date || getSystemLocalDateStr());
+    setVal('inv-checkout', f.check_out_date || getSystemLocalDateStr());
+    setVal('inv-event-date', f.event_date || getSystemLocalDateStr());
+    setVal('inv-discount-type', f.discount_type || 'none');
+    setVal('inv-discount-value', String(f.discount_value || 0));
+    const taxChk = document.getElementById('inv-tax-enabled');
+    if (taxChk) taxChk.checked = Boolean(f.tax_enabled);
+    setVal('inv-tax-rate', String(f.tax_rate ?? state.invSettings?.default_tax_rate ?? 10));
+    setVal('inv-down-payment', String(f.down_payment || 0));
+    setVal('inv-signature-mode', f.signature_mode || state.invSettings?.signature_mode || 'digital');
+    setVal('inv-notes', f.notes || '');
+
+    populateInvBankSelect(
+      f.bank_name && f.bank_account_number
+        ? {
+            bank_name: f.bank_name,
+            bank_account_name: f.bank_account_name,
+            bank_account_number: f.bank_account_number,
+          }
+        : null
+    );
+    if (draft?.bankSelectVal) {
+      const bankSel = document.getElementById('inv-bank-account');
+      if (bankSel && Array.from(bankSel.options).some((o) => o.value === draft.bankSelectVal)) {
+        bankSel.value = draft.bankSelectVal;
+      }
+    }
+
+    state.invLastAutoNights = computeDiffDays(f.check_in_date, f.check_out_date);
+    state.invItems = Array.isArray(f.items) && f.items.length
+      ? f.items.map((it) => ({
+          description: it.description || '',
+          qty: Number(it.qty) || 1,
+          duration: it.duration ?? null,
+          unit_price: Number(it.unit_price) || 0,
+          durationManual: true,
+        }))
+      : [{
+          description: '',
+          qty: 1,
+          duration: type === 'room' ? 1 : null,
+          unit_price: 0,
+          durationManual: false,
+        }];
+
+    setSelectedInvType(type, { refreshNo: !isEdit && !state.invManualNo });
+    renderInvHoldsPanel();
+    clearInvFormErrors();
+    if (markClean) markInvFormClean();
+    else syncInvDirtyUI();
+    scheduleInvPreview(true);
+  }
+
+  function populateInvoiceFormFromRow(row, asEdit = true) {
+    exitInvArchivePreviewMode({ skipPreview: true });
+    state.invActiveHoldId = null;
+    if (asEdit) {
+      state.invEditingId = row.id;
+      state.invEditingStatus = row.status || 'unpaid';
+      state.invManualNo = true;
+      setInvEditLockUi(true, row);
+    } else {
+      state.invEditingId = null;
+      state.invEditingStatus = 'unpaid';
+      state.invManualNo = false;
+      setInvEditLockUi(false);
+    }
+
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v ?? '';
+    };
+
+    const hiddenType = document.getElementById('inv-type');
+    if (hiddenType) hiddenType.value = row.invoice_type === 'restaurant' ? 'restaurant' : 'room';
+
+    setVal('inv-no', asEdit ? row.invoice_no : '');
+    setVal('inv-bill-to', row.bill_to);
+    setVal('inv-contact', row.bill_to_contact || '');
+    setVal('inv-issue-date', asEdit ? row.issue_date : getSystemLocalDateStr());
+    setVal('inv-payment-due', asEdit ? row.payment_due : getSystemLocalDateStr());
+    setVal('inv-checkin', row.check_in_date || row.issue_date);
+    setVal('inv-checkout', row.check_out_date || row.payment_due);
+    setVal('inv-event-date', row.event_date || row.issue_date);
+    setVal('inv-discount-type', row.discount_type || 'none');
+    setVal('inv-discount-value', String(row.discount_value || 0));
+    const taxChk = document.getElementById('inv-tax-enabled');
+    if (taxChk) taxChk.checked = Boolean(row.tax_enabled);
+    setVal('inv-tax-rate', String(row.tax_rate ?? state.invSettings?.default_tax_rate ?? 10));
+    setVal('inv-down-payment', asEdit ? String(row.down_payment || 0) : '0');
+    setVal('inv-signature-mode', row.signature_mode || 'digital');
+    setVal('inv-notes', row.notes || '');
+    populateInvBankSelect({
+      bank_name: row.bank_name,
+      bank_account_name: row.bank_account_name,
+      bank_account_number: row.bank_account_number,
+    });
+
+    state.invLastAutoNights = computeDiffDays(row.check_in_date, row.check_out_date);
+    state.invItems = (row.items || []).map((it) => ({
+      description: it.description || '',
+      qty: Number(it.qty) || 1,
+      duration: it.duration ?? null,
+      unit_price: Number(it.unit_price) || 0,
+      durationManual: true,
+    }));
+
+    setSelectedInvType(row.invoice_type, { refreshNo: !asEdit });
+    renderInvHoldsPanel();
+    clearInvFormErrors();
+    markInvFormClean();
+    scheduleInvPreview(true);
+    document.getElementById('form-invoice')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function validateInvFormClient() {
+    const noEl = document.getElementById('inv-no');
+    const billToEl = document.getElementById('inv-bill-to');
+    const issueEl = document.getElementById('inv-issue-date');
+    const dueEl = document.getElementById('inv-payment-due');
+    const ciEl = document.getElementById('inv-checkin');
+    const coEl = document.getElementById('inv-checkout');
+    const discValEl = document.getElementById('inv-discount-value');
+    const dpEl = document.getElementById('inv-down-payment');
+
+    const billTo = (billToEl?.value || '').trim();
+    const issueDate = (issueEl?.value || '').trim();
+    const dueDate = (dueEl?.value || '').trim();
+    const isRoom = getSelectedInvType() === 'room';
+    const invNo = (noEl?.value || '').trim();
+
+    if (state.invManualNo && !invNo) {
+      return { message: 'Nomor invoice tidak boleh dikosongkan saat mode manual.', field: noEl };
+    }
+    if (!billTo) return { message: 'Nama tamu / agen wajib diisi.', field: billToEl };
+    if (!issueDate) return { message: 'Tanggal terbit wajib diisi.', field: issueEl };
+    if (!dueDate) return { message: 'Tanggal jatuh tempo wajib diisi.', field: dueEl };
+
+    if (isRoom) {
+      const ci = (ciEl?.value || '').trim();
+      const co = (coEl?.value || '').trim();
+      if (!ci) return { message: 'Tanggal Check-in wajib diisi untuk Invoice Kamar.', field: ciEl };
+      if (!co) return { message: 'Tanggal Check-out wajib diisi untuk Invoice Kamar.', field: coEl };
+      if (co < ci) return { message: 'Tanggal Check-out tidak boleh lebih awal dari Check-in.', field: coEl };
+    }
+
+    if (!state.invItems.length) return { message: 'Minimal harus ada 1 baris item pada invoice.', field: null };
+    const cards = document.querySelectorAll('#inv-items-list .inv-item-card');
+    for (let i = 0; i < state.invItems.length; i += 1) {
+      const it = state.invItems[i];
+      const card = cards[i];
+      if (!String(it.description || '').trim()) {
+        return { message: `Deskripsi item baris #${i + 1} wajib diisi.`, field: card?.querySelector('.inv-item-desc') || null };
+      }
+      if (!(Number(it.qty) > 0)) {
+        return { message: `Qty item baris #${i + 1} harus lebih dari 0.`, field: card?.querySelector('.inv-item-qty') || null };
+      }
+      if (Number(it.unit_price) < 0 || Number.isNaN(Number(it.unit_price))) {
+        return { message: `Harga item baris #${i + 1} tidak boleh negatif.`, field: card?.querySelector('.inv-item-price') || null };
+      }
+      if (isRoom && !(Number(it.duration) > 0)) {
+        return { message: `Jumlah malam item baris #${i + 1} wajib minimal 1.`, field: card?.querySelector('.inv-item-dur') || null };
+      }
+    }
+
+    const t = computeClientInvTotals();
+    if (t.discType === 'percent' && t.discRaw > 100) {
+      return { message: 'Persentase diskon tidak boleh melebihi 100%.', field: discValEl };
+    }
+    if (t.discType === 'amount' && Math.round(t.discRaw) > t.subtotal) {
+      return { message: 'Nominal diskon tidak boleh melebihi Subtotal.', field: discValEl };
+    }
+    const rawDp = Number(dpEl?.value) || 0;
+    if (rawDp < 0) return { message: 'Down Payment (DP) tidak boleh negatif.', field: dpEl };
+    if (Math.round(rawDp) > t.totalAmount) {
+      return { message: 'Down Payment (DP) tidak boleh melebihi Total tagihan.', field: dpEl };
+    }
+    return null;
+  }
+
+  async function refreshInvoiceYears() {
+    const select = document.getElementById('inv-filter-year');
+    if (!select) return;
+    try {
+      const years = await invoke('get_invoice_years');
+      const prev = state.invFilterYear || 'all';
+      select.innerHTML = '<option value="all">Semua Tahun</option>';
+      (years || []).forEach((y) => {
+        const opt = document.createElement('option');
+        opt.value = y;
+        opt.textContent = y;
+        select.appendChild(opt);
+      });
+      if (prev !== 'all' && Array.from(select.options).some((o) => o.value === prev)) {
+        select.value = prev;
+      } else {
+        select.value = 'all';
+        state.invFilterYear = 'all';
+      }
+    } catch (err) {
+      console.warn('Gagal memuat tahun invoice:', err);
+    }
+  }
+
+  function renderInvoiceHistoryRows() {
+    const tbody = document.getElementById('inv-history-body');
+    if (!tbody) return;
+    const isAdmin = isAdminUser();
+    const rows = state.invRows || [];
+
+    if (rows.length === 0) {
+      const hasFilters = Boolean(state.invSearch) || state.invFilterType !== 'all' || state.invFilterStatus !== 'all' || state.invFilterYear !== 'all';
+      tbody.innerHTML = hasFilters
+        ? '<tr><td colspan="9" class="text-center text-muted">Tidak ada invoice yang cocok dengan pencarian/filter.</td></tr>'
+        : '<tr><td colspan="9" class="text-center text-muted">Belum ada invoice tersimpan. Buat invoice kamar atau resto di formulir sebelah kiri.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = rows.map((row) => {
+      const isVoid = row.status === 'void';
+      const isRoom = row.invoice_type === 'room';
+      const typePill = isRoom
+        ? '<span class="inv-type-pill is-room">Kamar</span>'
+        : '<span class="inv-type-pill is-restaurant">Resto</span>';
+
+      const periodText = isRoom
+        ? `${formatInvDateIndo(row.check_in_date)} - ${formatInvDateIndo(row.check_out_date)}`
+        : `Order ${formatInvDateIndo(row.event_date || row.issue_date)}`;
+
+      const statusMeta = {
+        paid: { cls: 'is-paid', label: 'Lunas' },
+        dp: { cls: 'is-dp', label: 'DP' },
+        void: { cls: 'is-void', label: 'Dibatalkan' },
+        unpaid: { cls: 'is-unpaid', label: 'Belum Lunas' },
+      }[row.status] || { cls: 'is-unpaid', label: 'Belum Lunas' };
+
+      const adminButtons = isAdmin
+        ? `
+          <button type="button" class="btn btn-secondary btn-sm" data-inv-action="toggle-status" data-id="${escapeHtml(row.id)}">
+            ${isVoid ? 'Aktifkan' : 'Void'}
+          </button>
+          <button type="button" class="btn btn-danger btn-sm" data-inv-action="delete" data-id="${escapeHtml(row.id)}">Hapus</button>
+        `
+        : '';
+
+      const editBtn = !isVoid
+        ? `<button type="button" class="btn btn-secondary btn-sm" data-inv-action="edit" data-id="${escapeHtml(row.id)}">Edit</button>`
+        : '';
+
+      return `
+        <tr>
+          <td data-label="No. Invoice" class="font-mono cert-cell-nowrap"><strong>${escapeHtml(row.invoice_no)}</strong></td>
+          <td data-label="Tipe">${typePill}</td>
+          <td data-label="Tamu / Agen">
+            <div><strong>${escapeHtml(row.bill_to)}</strong></div>
+            ${row.bill_to_contact ? `<div class="text-muted" style="font-size: 11px;">${escapeHtml(row.bill_to_contact)}</div>` : ''}
+          </td>
+          <td data-label="Tanggal" class="cert-cell-nowrap">
+            <div>${escapeHtml(formatInvDateIndo(row.issue_date))}</div>
+            <div class="text-muted" style="font-size: 11px;">${escapeHtml(periodText)}</div>
+          </td>
+          <td data-label="Total" class="font-mono text-right cert-cell-nowrap">${escapeHtml(formatRupiah(row.total_amount))}</td>
+          <td data-label="DP" class="font-mono text-right cert-cell-nowrap">${escapeHtml(formatRupiah(row.down_payment))}</td>
+          <td data-label="Sisa Tagihan" class="font-mono text-right cert-cell-nowrap"><strong>${escapeHtml(formatRupiah(row.balance_due))}</strong></td>
+          <td data-label="Status"><span class="inv-status-pill ${statusMeta.cls}">${statusMeta.label}</span></td>
+          <td data-label="Aksi">
+            <div class="cert-row-actions">
+              <button type="button" class="btn btn-secondary btn-sm" data-inv-action="preview" data-id="${escapeHtml(row.id)}">Lihat</button>
+              ${editBtn}
+              <button type="button" class="btn btn-secondary btn-sm" data-inv-action="duplicate" data-id="${escapeHtml(row.id)}">Duplikat</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-inv-action="pdf" data-id="${escapeHtml(row.id)}">PDF</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-inv-action="print" data-id="${escapeHtml(row.id)}">Cetak</button>
+              ${adminButtons}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  async function loadInvoicesHistory() {
+    const tbody = document.getElementById('inv-history-body');
+    const summaryCounts = document.getElementById('inv-summary-counts');
+    const metaEl = document.getElementById('inv-history-meta');
+    const pageInfo = document.getElementById('inv-page-info');
+    const btnPrev = document.getElementById('btn-inv-prev');
+    const btnNext = document.getElementById('btn-inv-next');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted">Memuat riwayat invoice dari database...</td></tr>';
+    }
+
+    try {
+      const res = await invoke('get_invoices', {
+        invoiceType: state.invFilterType || 'all',
+        status: state.invFilterStatus || 'all',
+        year: state.invFilterYear || 'all',
+        search: state.invSearch || null,
+        page: state.invPage || 1,
+        pageSize: state.invPageSize || 25,
+      });
+
+      state.invRows = res.items || [];
+      state.invPage = res.page || 1;
+      state.invTotalPages = res.total_pages || 1;
+
+      renderInvoiceHistoryRows();
+
+      if (summaryCounts) {
+        summaryCounts.textContent = `${res.total_count} Tersimpan (${res.paid_count} Lunas · ${res.dp_count} DP · ${res.unpaid_count} Belum Lunas)`;
+      }
+      if (metaEl) {
+        metaEl.textContent = `${res.total_count} invoice sesuai filter (${res.void_count} dibatalkan)`;
+      }
+      if (pageInfo) {
+        pageInfo.textContent = `Halaman ${state.invPage} dari ${state.invTotalPages} (${res.total_count} data)`;
+      }
+      if (btnPrev) btnPrev.disabled = state.invPage <= 1;
+      if (btnNext) btnNext.disabled = state.invPage >= state.invTotalPages;
+    } catch (err) {
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="9" class="text-center text-warning">Gagal memuat riwayat invoice: ${escapeHtml(err)}</td></tr>`;
+      }
+    }
+  }
+
+  function applyInvSettingsToDialog(cfg) {
+    state.invSettings = cfg;
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v ?? '';
+    };
+    setVal('cfg-inv-bank', cfg.bank_name || 'Bank BRI');
+    setVal('cfg-inv-an', cfg.bank_account_name || 'Muhammad Syahid Rama');
+    setVal('cfg-inv-rek', cfg.bank_account_number || '0191-0109-2262-508');
+    setVal('cfg-inv-note', cfg.payment_note || '');
+    setVal('cfg-inv-tax', String(cfg.default_tax_rate ?? 10));
+    setVal('cfg-inv-city', cfg.issued_city || 'Kuta');
+    setVal('cfg-inv-signer', cfg.signer_name || 'Agus Sumardi Wijaya');
+    setVal('cfg-inv-title', cfg.signer_title || 'Manager');
+    setVal('cfg-inv-sig-mode', cfg.signature_mode || 'digital');
+
+    const logoPreview = document.getElementById('cfg-inv-logo-preview');
+    if (logoPreview && cfg.logo_data_uri) logoPreview.src = cfg.logo_data_uri;
+
+    const sigPreview = document.getElementById('cfg-inv-sig-preview');
+    const sigEmpty = document.getElementById('cfg-inv-sig-empty');
+    if (cfg.signature_data_uri) {
+      if (sigPreview) {
+        sigPreview.src = cfg.signature_data_uri;
+        sigPreview.classList.remove('hidden');
+      }
+      sigEmpty?.classList.add('hidden');
+    } else {
+      if (sigPreview) {
+        sigPreview.removeAttribute('src');
+        sigPreview.classList.add('hidden');
+      }
+      sigEmpty?.classList.remove('hidden');
+    }
+  }
+
+  function cleanupInvoicePrintMode() {
+    if (invPrintFallbackCleanup) {
+      invPrintFallbackCleanup();
+      invPrintFallbackCleanup = null;
+    }
+    document.documentElement.classList.remove('printing-invoice');
+    document.body.classList.remove('printing-invoice');
+    const dynStyle = document.getElementById('inv-dynamic-page-style');
+    if (dynStyle) dynStyle.remove();
+    const stage = document.getElementById('inv-print-stage');
+    if (stage) stage.innerHTML = '';
+    document.title = APP_DEFAULT_TITLE;
+    if (isTauri) {
+      invoke('set_window_title', { title: APP_DEFAULT_TITLE }).catch(() => {});
+    }
+  }
+
+  function resetInvoicesSessionState() {
+    clearTimeout(state.invPreviewTimer);
+    state.invPreviewSeq += 1;
+    state.invInitialized = false;
+    state.invEditingId = null;
+    state.invEditingStatus = 'unpaid';
+    state.invManualNo = false;
+    state.invSettings = null;
+    state.invRows = [];
+    state.invItems = [];
+    state.invCatalogItems = [];
+    state.invBankAccounts = [];
+    state.invHolds = [];
+    state.invActiveHoldId = null;
+    state.invCleanSnapshot = '';
+    state.invPage = 1;
+    state.invTotalPages = 1;
+    state.invFilterType = 'all';
+    state.invFilterStatus = 'all';
+    state.invFilterYear = 'all';
+    state.invSearch = '';
+    state.invPreviewRow = null;
+
+    cleanupInvoicePrintMode();
+    document.getElementById('inv-dirty-badge')?.classList.add('hidden');
+    document.getElementById('inv-holds-panel')?.classList.add('hidden');
+    document.getElementById('inv-edit-banner')?.classList.add('hidden');
+    document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
+    const dlg = document.getElementById('dialog-inv-settings');
+    if (dlg?.open) dlg.close();
+    const catDlg = document.getElementById('dialog-inv-catalog');
+    if (catDlg?.open) catDlg.close();
+    const previewContainer = document.getElementById('inv-preview-container');
+    if (previewContainer) previewContainer.innerHTML = '';
+    const historyBody = document.getElementById('inv-history-body');
+    if (historyBody) historyBody.innerHTML = '';
+    showInvStatus('');
+  }
+
+  async function exportInvoicePdf(row = null) {
+    if (!row) {
+      const validation = validateInvFormClient();
+      if (validation) {
+        showInvFormError(validation.message, validation.field);
+        return;
+      }
+    }
+    const payload = row
+      ? rowToInvoiceRenderPayload(row)
+      : collectInvFormPayload({ previewStatus: state.invEditingId ? state.invEditingStatus : null });
+
+    try {
+      showInvStatus('Menyiapkan berkas PDF invoice...', 'info');
+      const msg = await invoke('export_invoice_pdf', { payload });
+      const cancelled = String(msg).toLowerCase().includes('dibatalkan');
+      showInvStatus(msg, cancelled ? 'info' : 'success');
+    } catch (err) {
+      showInvStatus(`Gagal mengekspor PDF invoice: ${err}`, 'error');
+    }
+  }
+
+  async function printInvoiceDocument(row = null) {
+    if (!row) {
+      const validation = validateInvFormClient();
+      if (validation) {
+        showInvFormError(validation.message, validation.field);
+        return;
+      }
+    }
+    const payload = row
+      ? rowToInvoiceRenderPayload(row)
+      : collectInvFormPayload({ previewStatus: state.invEditingId ? state.invEditingStatus : null });
+
+    try {
+      const svg = await invoke('preview_invoice_svg', { payload });
+      const stage = document.getElementById('inv-print-stage');
+      if (!stage) return;
+      stage.innerHTML = svg;
+
+      const existingStyle = document.getElementById('inv-dynamic-page-style');
+      if (existingStyle) existingStyle.remove();
+      const pageStyle = document.createElement('style');
+      pageStyle.id = 'inv-dynamic-page-style';
+      pageStyle.textContent = '@media print { @page { size: 210mm 297mm; margin: 0; } }';
+      document.head.appendChild(pageStyle);
+
+      cleanupCertificatePrintMode();
+      document.documentElement.classList.add('printing-invoice');
+      document.body.classList.add('printing-invoice');
+      const cleanName = `Invoice_${getCleanReportFileName(payload.invoice_no)}_${getCleanReportFileName(payload.bill_to)}`;
+      document.title = cleanName;
+
+      if (invPrintFallbackCleanup) {
+        invPrintFallbackCleanup();
+        invPrintFallbackCleanup = null;
+      }
+      const mql = window.matchMedia ? window.matchMedia('print') : null;
+      const onMediaChange = (e) => {
+        if (!e.matches) cleanupInvoicePrintMode();
+      };
+      const onWindowFocus = () => cleanupInvoicePrintMode();
+      let focusTimer = null;
+      if (mql?.addEventListener) mql.addEventListener('change', onMediaChange);
+      invPrintFallbackCleanup = () => {
+        if (focusTimer) {
+          clearTimeout(focusTimer);
+          focusTimer = null;
+        }
+        window.removeEventListener('focus', onWindowFocus);
+        if (mql?.removeEventListener) mql.removeEventListener('change', onMediaChange);
+      };
+
+      if (isTauri) {
+        await invoke('print_invoice', { title: cleanName });
+      } else {
+        window.print();
+      }
+
+      if (invPrintFallbackCleanup) {
+        focusTimer = setTimeout(() => {
+          if (document.body.classList.contains('printing-invoice')) {
+            window.addEventListener('focus', onWindowFocus, { once: true });
+          }
+        }, 300);
+      }
+    } catch (err) {
+      cleanupInvoicePrintMode();
+      showInvStatus(`Gagal mencetak invoice: ${err}`, 'error');
+    }
+  }
+
+  async function loadInvoicesModuleView() {
+    const isAdmin = isAdminUser();
+    const btnInvSettings = document.getElementById('btn-inv-settings');
+    if (btnInvSettings) btnInvSettings.classList.toggle('hidden', !isAdmin);
+
+    if (!state.invInitialized) {
+      try {
+        const cfg = await invoke('get_invoice_settings');
+        applyInvSettingsToDialog(cfg);
+      } catch (err) {
+        console.warn('Gagal memuat pengaturan invoice:', err);
+      }
+      await Promise.all([refreshInvCatalogAndBanks(), refreshInvHolds()]);
+      resetInvoiceForm({ keepType: false, markClean: false });
+      state.invCleanSnapshot = serializeInvFormSnapshot();
+      state.invInitialized = true;
+
+      const savedDraft = loadInvDraftFromStorage();
+      if (savedDraft) {
+        applyInvDraftToForm(savedDraft, { markClean: false });
+        showInvStatus('Draf invoice yang belum disimpan berhasil dipulihkan.', 'info');
+      } else {
+        markInvFormClean();
+      }
+    } else {
+      await Promise.all([refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() }), refreshInvHolds()]);
+    }
+
+    await Promise.all([
+      refreshInvoiceYears(),
+      loadInvoicesHistory(),
+      refreshInvPreview(state.invPreviewRow ? rowToInvoiceRenderPayload(state.invPreviewRow) : null),
+    ]);
+  }
+
+  function initInvoicesModule() {
+    const form = document.getElementById('form-invoice');
+    if (!form) return;
+
+    const noInput = document.getElementById('inv-no');
+    noInput?.addEventListener('input', () => {
+      if (noInput.readOnly) return;
+      state.invManualNo = Boolean(noInput.value.trim());
+    });
+
+    document.querySelectorAll('.inv-type-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.invEditingId) return;
+        setSelectedInvType(btn.dataset.invType, { refreshNo: true });
+        scheduleInvPreview(true);
+      });
+    });
+
+    const syncCheckInOutNights = () => {
+      if (getSelectedInvType() !== 'room') return;
+      const nights = computeDiffDays(
+        document.getElementById('inv-checkin')?.value,
+        document.getElementById('inv-checkout')?.value
+      );
+      const prevAuto = state.invLastAutoNights || 1;
+      state.invLastAutoNights = nights;
+      let changed = false;
+      state.invItems.forEach((it) => {
+        if (!it.durationManual || Number(it.duration) === prevAuto) {
+          it.duration = nights;
+          changed = true;
+        }
+      });
+      if (changed) renderInvItemRows();
+      recalcInvSummaryUI();
+    };
+
+    document.getElementById('inv-checkin')?.addEventListener('change', () => {
+      syncCheckInOutNights();
+      scheduleInvPreview();
+    });
+    document.getElementById('inv-checkout')?.addEventListener('change', () => {
+      syncCheckInOutNights();
+      scheduleInvPreview();
+    });
+    document.getElementById('inv-issue-date')?.addEventListener('change', async () => {
+      if (!state.invEditingId && !state.invManualNo) {
+        await refreshNextInvNoIfAuto();
+      }
+      scheduleInvPreview();
+    });
+
+    // Dynamic Item List Delegation
+    const itemsList = document.getElementById('inv-items-list');
+    itemsList?.addEventListener('input', (e) => {
+      const card = e.target.closest('.inv-item-card[data-inv-item-idx]');
+      if (!card) return;
+      const idx = parseInt(card.dataset.invItemIdx, 10);
+      const item = state.invItems[idx];
+      if (!item) return;
+
+      if (e.target.classList.contains('inv-item-desc')) {
+        item.description = e.target.value;
+        const typed = item.description.trim().toLowerCase();
+        if (typed && !(Number(item.unit_price) > 0)) {
+          const type = getSelectedInvType();
+          const match = (state.invCatalogItems || []).find(
+            (c) => c.item_type === type && c.name.trim().toLowerCase() === typed
+          );
+          if (match) {
+            item.unit_price = Number(match.unit_price) || 0;
+            const priceEl = card.querySelector('.inv-item-price');
+            if (priceEl) priceEl.value = String(item.unit_price);
+          }
+        }
+      } else if (e.target.classList.contains('inv-item-qty')) {
+        item.qty = parseFloat(e.target.value) || 0;
+      } else if (e.target.classList.contains('inv-item-dur')) {
+        const raw = e.target.value.trim();
+        item.durationManual = true;
+        item.duration = raw === '' ? null : (parseFloat(raw) || 0);
+      } else if (e.target.classList.contains('inv-item-price')) {
+        item.unit_price = parseFloat(e.target.value) || 0;
+      }
+
+      if (e.target.classList.contains('user-invalid-fallback')) {
+        e.target.classList.remove('user-invalid-fallback');
+        e.target.setAttribute('aria-invalid', 'false');
+      }
+
+      const isRoom = getSelectedInvType() === 'room';
+      const qtyVal = Math.max(0, Number(item.qty) || 0);
+      const durNum = item.duration !== null && item.duration !== undefined ? Number(item.duration) : 0;
+      const mult = isRoom ? Math.max(1, durNum || 1) : (durNum > 0 ? durNum : 1);
+      const price = Math.max(0, Math.round(Number(item.unit_price) || 0));
+      const lineCell = card.querySelector('.inv-item-line-total');
+      if (lineCell) lineCell.textContent = formatRupiah(Math.round(qtyVal * mult * price));
+
+      recalcInvSummaryUI();
+      syncInvDirtyUI();
+      scheduleInvPreview();
+    });
+
+    itemsList?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="remove-inv-item"]');
+      if (!btn || state.invItems.length <= 1) return;
+      const idx = parseInt(btn.dataset.idx, 10);
+      if (Number.isNaN(idx)) return;
+      state.invItems.splice(idx, 1);
+      renderInvItemRows();
+      recalcInvSummaryUI();
+      syncInvDirtyUI();
+      scheduleInvPreview(true);
+    });
+
+    document.getElementById('inv-catalog-picker')?.addEventListener('change', (e) => {
+      const rawId = e.target.value;
+      if (!rawId) return;
+      const catId = parseInt(rawId, 10);
+      const cat = (state.invCatalogItems || []).find((c) => c.id === catId);
+      e.target.value = '';
+      if (!cat) return;
+
+      const isRoom = getSelectedInvType() === 'room';
+      const defaultDur = isRoom ? (state.invLastAutoNights || 1) : null;
+      const first = state.invItems[0];
+      if (
+        state.invItems.length === 1 &&
+        first &&
+        !String(first.description || '').trim() &&
+        !(Number(first.unit_price) > 0)
+      ) {
+        first.description = cat.name;
+        first.unit_price = Number(cat.unit_price) || 0;
+        first.duration = isRoom ? (first.duration || defaultDur) : null;
+      } else {
+        if (state.invItems.length >= INV_MAX_ITEMS) {
+          showInvStatus(`Maksimal ${INV_MAX_ITEMS} item per invoice.`, 'error');
+          return;
+        }
+        state.invItems.push({
+          description: cat.name,
+          qty: 1,
+          duration: defaultDur,
+          unit_price: Number(cat.unit_price) || 0,
+          durationManual: false,
+        });
+      }
+      renderInvItemRows();
+      recalcInvSummaryUI();
+      syncInvDirtyUI();
+      scheduleInvPreview(true);
+    });
+
+    document.getElementById('btn-inv-add-item')?.addEventListener('click', () => {
+      if (state.invItems.length >= INV_MAX_ITEMS) return;
+      const isRoom = getSelectedInvType() === 'room';
+      state.invItems.push({
+        description: '',
+        qty: 1,
+        duration: isRoom ? (state.invLastAutoNights || 1) : null,
+        unit_price: 0,
+        durationManual: false,
+      });
+      renderInvItemRows();
+      recalcInvSummaryUI();
+      syncInvDirtyUI();
+      scheduleInvPreview();
+      const lastDesc = document.querySelector('#inv-items-list .inv-item-card:last-child .inv-item-desc');
+      lastDesc?.focus();
+    });
+
+    document.getElementById('btn-inv-mark-paid')?.addEventListener('click', () => {
+      const totals = recalcInvSummaryUI();
+      if (totals.totalAmount <= 0) return;
+      const dpEl = document.getElementById('inv-down-payment');
+      if (dpEl) dpEl.value = String(totals.totalAmount);
+      recalcInvSummaryUI();
+      syncInvDirtyUI();
+      scheduleInvPreview(true);
+      showInvStatus('Uang Muka (DP) disamakan dengan Total tagihan (Lunas). Jangan lupa simpan perubahan.', 'info');
+    });
+
+    form.addEventListener('input', (e) => {
+      if (e.target.classList?.contains('user-invalid-fallback')) {
+        e.target.classList.remove('user-invalid-fallback');
+        e.target.setAttribute('aria-invalid', 'false');
+      }
+      if (e.target.closest('#inv-items-list')) return;
+      recalcInvSummaryUI();
+      syncInvDirtyUI();
+      scheduleInvPreview();
+    });
+    form.addEventListener('change', (e) => {
+      if (e.target.closest('#inv-items-list')) return;
+      recalcInvSummaryUI();
+      syncInvDirtyUI();
+      scheduleInvPreview(true);
+    });
+
+    document.getElementById('btn-inv-auto-no')?.addEventListener('click', async () => {
+      if (state.invEditingId) return;
+      state.invManualNo = false;
+      await refreshNextInvNoIfAuto();
+    });
+
+    const handleResetOrNew = async () => {
+      if (!(await confirmDiscardInvDraftIfDirty('mereset formulir'))) return;
+      resetInvoiceForm({ keepType: true });
+      scheduleInvPreview(true);
+    };
+    document.getElementById('btn-inv-reset')?.addEventListener('click', handleResetOrNew);
+    document.getElementById('btn-inv-cancel-edit')?.addEventListener('click', handleResetOrNew);
+    document.getElementById('btn-inv-back-to-draft')?.addEventListener('click', () => exitInvArchivePreviewMode());
+
+    document.getElementById('btn-inv-hold')?.addEventListener('click', async () => {
+      if (state.invEditingId) return;
+      const payload = collectInvFormPayload({ forCreate: true });
+      const totals = computeClientInvTotals();
+      const draftBlob = collectInvDraftBlob();
+      try {
+        const savedHold = await invoke('save_invoice_hold', {
+          payload: {
+            id: state.invActiveHoldId || null,
+            invoice_type: payload.invoice_type,
+            bill_to: payload.bill_to || '(Tanpa Nama Tamu)',
+            total_amount: totals.totalAmount,
+            payload_json: JSON.stringify(draftBlob),
+          },
+        });
+        resetInvoiceForm({ keepType: true });
+        scheduleInvPreview(true);
+        await refreshInvHolds();
+        const label = (savedHold.bill_to || '').trim() || 'Draft';
+        showInvStatus(`Invoice untuk "${label}" ditahan (Hold). Klik Lanjutkan kapan saja untuk meneruskan.`, 'success');
+      } catch (err) {
+        showInvStatus(`Gagal menahan invoice: ${err}`, 'error');
+      }
+    });
+
+    document.getElementById('inv-holds-list')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-hold-action]');
+      if (!btn) return;
+      const action = btn.dataset.holdAction;
+      const id = parseInt(btn.dataset.id, 10);
+      const hold = (state.invHolds || []).find((h) => h.id === id);
+      if (!hold) return;
+
+      if (action === 'resume') {
+        if (!(await confirmDiscardInvDraftIfDirty('membuka invoice Hold ini'))) return;
+        try {
+          const parsed = JSON.parse(hold.payload_json);
+          parsed.activeHoldId = hold.id;
+          parsed.editingId = null;
+          applyInvDraftToForm(parsed, { markClean: true });
+          showInvStatus(`Melanjutkan invoice Hold: ${hold.bill_to || 'Tanpa Nama'}.`, 'info');
+        } catch (err) {
+          showInvStatus(`Gagal membaca data Hold: ${err}`, 'error');
+        }
+      } else if (action === 'delete') {
+        const ok = await appConfirm(
+          `Hapus daftar Hold "${hold.bill_to || 'Tanpa Nama'}" (${formatRupiah(hold.total_amount)})?`,
+          'Hapus Invoice Hold',
+          'warning',
+          'Hapus',
+          'Batal'
+        );
+        if (!ok) return;
+        try {
+          await invoke('delete_invoice_hold', { id: hold.id });
+          if (state.invActiveHoldId === hold.id) state.invActiveHoldId = null;
+          await refreshInvHolds();
+          showInvStatus('Daftar Hold dihapus.', 'info');
+        } catch (err) {
+          showInvStatus(`Gagal menghapus Hold: ${err}`, 'error');
+        }
+      }
+    });
+
+    document.getElementById('btn-inv-duplicate')?.addEventListener('click', async () => {
+      const payload = collectInvFormPayload();
+      state.invEditingId = null;
+      state.invEditingStatus = 'unpaid';
+      state.invManualNo = false;
+      state.invActiveHoldId = null;
+      setInvEditLockUi(false);
+      document.getElementById('inv-down-payment').value = '0';
+      document.getElementById('inv-issue-date').value = getSystemLocalDateStr();
+      clearInvFormErrors();
+      recalcInvSummaryUI();
+      await refreshNextInvNoIfAuto();
+      syncInvDirtyUI();
+      scheduleInvPreview(true);
+      showInvStatus(`Salinan disiapkan sebagai invoice baru${payload.bill_to ? ` untuk ${payload.bill_to}` : ''}.`, 'info');
+    });
+
+    let invSubmitInFlight = false;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (invSubmitInFlight) return;
+      const validation = validateInvFormClient();
+      if (validation) {
+        showInvFormError(validation.message, validation.field);
+        return;
+      }
+      clearInvFormErrors();
+
+      invSubmitInFlight = true;
+      const btnSave = document.getElementById('btn-inv-save');
+      if (btnSave) btnSave.disabled = true;
+
+      try {
+        const isEditing = Boolean(state.invEditingId);
+        const holdIdToRemove = state.invActiveHoldId;
+        const payload = collectInvFormPayload({ forCreate: !isEditing });
+        let saved;
+        if (isEditing) {
+          saved = await invoke('update_invoice', { id: state.invEditingId, payload });
+          showInvStatus(`Perubahan pada invoice ${saved.invoice_no} berhasil disimpan.`, 'success');
+        } else {
+          saved = await invoke('create_invoice', { payload });
+          if (holdIdToRemove) {
+            await invoke('delete_invoice_hold', { id: holdIdToRemove }).catch(() => {});
+          }
+          showInvStatus(`Invoice ${saved.invoice_no} berhasil disimpan ke arsip.`, 'success');
+        }
+
+        populateInvoiceFormFromRow(saved, true);
+        await Promise.all([refreshInvHolds(), refreshInvoiceYears(), loadInvoicesHistory()]);
+      } catch (err) {
+        showInvFormError(`Gagal menyimpan invoice: ${err}`);
+      } finally {
+        invSubmitInFlight = false;
+        if (btnSave) btnSave.disabled = false;
+      }
+    });
+
+    const persistInvDraftOnExit = () => {
+      if (isInvFormDirty()) saveInvDraftToStorage();
+    };
+    window.addEventListener('pagehide', persistInvDraftOnExit);
+    window.addEventListener('beforeunload', persistInvDraftOnExit);
+
+    document.getElementById('btn-inv-export-pdf')?.addEventListener('click', () => exportInvoicePdf(state.invPreviewRow));
+    document.getElementById('btn-inv-print')?.addEventListener('click', () => printInvoiceDocument(state.invPreviewRow));
+
+    // History Filters & Pagination
+    const filterForm = document.getElementById('form-inv-filter');
+    filterForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      state.invSearch = (document.getElementById('inv-filter-search')?.value || '').trim();
+      state.invPage = 1;
+      loadInvoicesHistory();
+    });
+    document.getElementById('inv-filter-type')?.addEventListener('change', (e) => {
+      state.invFilterType = e.target.value;
+      state.invPage = 1;
+      loadInvoicesHistory();
+    });
+    document.getElementById('inv-filter-status')?.addEventListener('change', (e) => {
+      state.invFilterStatus = e.target.value;
+      state.invPage = 1;
+      loadInvoicesHistory();
+    });
+    document.getElementById('inv-filter-year')?.addEventListener('change', (e) => {
+      state.invFilterYear = e.target.value;
+      state.invPage = 1;
+      loadInvoicesHistory();
+    });
+    document.getElementById('inv-page-size')?.addEventListener('change', (e) => {
+      state.invPageSize = parseInt(e.target.value, 10) || 25;
+      state.invPage = 1;
+      loadInvoicesHistory();
+    });
+    document.getElementById('btn-inv-prev')?.addEventListener('click', () => {
+      if (state.invPage > 1) {
+        state.invPage -= 1;
+        loadInvoicesHistory();
+      }
+    });
+    document.getElementById('btn-inv-next')?.addEventListener('click', () => {
+      if (state.invPage < state.invTotalPages) {
+        state.invPage += 1;
+        loadInvoicesHistory();
+      }
+    });
+
+    // History Table Row Action Delegation
+    document.getElementById('inv-history-body')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-inv-action]');
+      if (!btn) return;
+      const action = btn.dataset.invAction;
+      const id = parseInt(btn.dataset.id, 10);
+      const row = (state.invRows || []).find((r) => r.id === id);
+      if (!row) return;
+
+      if (action === 'preview') {
+        enterInvArchivePreviewMode(row);
+      } else if (action === 'edit') {
+        if (!(await confirmDiscardInvDraftIfDirty(`mengedit invoice ${row.invoice_no}`))) return;
+        populateInvoiceFormFromRow(row, true);
+        showInvStatus(`Memuat invoice ${row.invoice_no} untuk diedit.`, 'info');
+      } else if (action === 'duplicate') {
+        if (!(await confirmDiscardInvDraftIfDirty(`menyalin invoice ${row.invoice_no}`))) return;
+        populateInvoiceFormFromRow(row, false);
+        showInvStatus(`Menyalin isi ${row.invoice_no} ke invoice baru.`, 'info');
+      } else if (action === 'pdf') {
+        await exportInvoicePdf(row);
+      } else if (action === 'print') {
+        await printInvoiceDocument(row);
+      } else if (action === 'toggle-status') {
+        const nextAction = row.status === 'void' ? 'activate' : 'void';
+        const prompt = nextAction === 'void'
+          ? `Batalkan (VOID) invoice ${row.invoice_no} untuk ${row.bill_to}?`
+          : `Aktifkan kembali invoice ${row.invoice_no}?`;
+        if (!(await appConfirm(prompt, 'Konfirmasi Status Invoice'))) return;
+        try {
+          const updated = await invoke('set_invoice_status', { id: row.id, status: nextAction });
+          await loadInvoicesHistory();
+          if (state.invPreviewRow?.id === row.id) {
+            state.invPreviewRow = updated;
+            await refreshInvPreview(rowToInvoiceRenderPayload(updated));
+          } else if (state.invEditingId === row.id) {
+            populateInvoiceFormFromRow(updated, true);
+          }
+          showInvStatus(`Status invoice ${row.invoice_no} diperbarui.`, 'success');
+        } catch (err) {
+          showInvStatus(String(err), 'error');
+        }
+      } else if (action === 'delete') {
+        const ok = await appConfirm(
+          `Hapus permanen invoice ${row.invoice_no} (${row.bill_to}) dari database?`,
+          'Konfirmasi Hapus Invoice',
+          'error',
+          'Hapus',
+          'Batal'
+        );
+        if (!ok) return;
+        try {
+          await invoke('delete_invoice', { id: row.id });
+          if (state.invEditingId === row.id) {
+            resetInvoiceForm({ keepType: true });
+          }
+          if (state.invPreviewRow?.id === row.id) {
+            exitInvArchivePreviewMode({ skipPreview: true });
+          }
+          await Promise.all([refreshInvoiceYears(), loadInvoicesHistory(), refreshInvPreview()]);
+          showInvStatus(`Invoice ${row.invoice_no} dihapus dari arsip.`, 'success');
+        } catch (err) {
+          showInvStatus(String(err), 'error');
+        }
+      }
+    });
+
+    // Admin Settings <dialog>
+    const settingsDialog = document.getElementById('dialog-inv-settings');
+    const settingsForm = document.getElementById('form-inv-settings');
+
+    document.getElementById('btn-inv-settings')?.addEventListener('click', async () => {
+      try {
+        const cfg = await invoke('get_invoice_settings');
+        applyInvSettingsToDialog(cfg);
+        settingsDialog?.showModal();
+      } catch (err) {
+        showInvStatus(`Gagal membuka pengaturan invoice: ${err}`, 'error');
+      }
+    });
+    document.getElementById('btn-close-inv-settings')?.addEventListener('click', () => settingsDialog?.close());
+    document.getElementById('btn-cancel-inv-settings')?.addEventListener('click', () => settingsDialog?.close());
+
+    const syncSharedAssetToInvDialog = async () => {
+      const invCfg = await invoke('get_invoice_settings');
+      applyInvSettingsToDialog(invCfg);
+      await refreshInvPreview(state.invPreviewRow ? rowToInvoiceRenderPayload(state.invPreviewRow) : null);
+      if (state.certInitialized) {
+        await refreshCertPreview(state.certPreviewRow ? rowToCertificateRenderPayload(state.certPreviewRow) : null);
+      }
+    };
+
+    document.getElementById('btn-cfg-inv-upload-logo')?.addEventListener('click', async () => {
+      try {
+        const cfg = await invoke('upload_certificate_asset', { kind: 'logo' });
+        if (!cfg) return;
+        await syncSharedAssetToInvDialog();
+        showInvStatus('Logo invoice & sertifikat diperbarui.', 'success');
+      } catch (err) {
+        appError(String(err), 'Gagal');
+      }
+    });
+    document.getElementById('btn-cfg-inv-reset-logo')?.addEventListener('click', async () => {
+      try {
+        await invoke('clear_certificate_asset', { kind: 'logo' });
+        await syncSharedAssetToInvDialog();
+        showInvStatus('Logo dikembalikan ke logo bawaan.', 'success');
+      } catch (err) {
+        appError(String(err), 'Gagal');
+      }
+    });
+    document.getElementById('btn-cfg-inv-upload-sig')?.addEventListener('click', async () => {
+      try {
+        const cfg = await invoke('upload_certificate_asset', { kind: 'signature' });
+        if (!cfg) return;
+        await syncSharedAssetToInvDialog();
+        showInvStatus('Gambar tanda tangan/stempel diperbarui.', 'success');
+      } catch (err) {
+        appError(String(err), 'Gagal');
+      }
+    });
+    document.getElementById('btn-cfg-inv-clear-sig')?.addEventListener('click', async () => {
+      try {
+        await invoke('clear_certificate_asset', { kind: 'signature' });
+        await syncSharedAssetToInvDialog();
+        showInvStatus('Gambar tanda tangan/stempel dihapus.', 'info');
+      } catch (err) {
+        appError(String(err), 'Gagal');
+      }
+    });
+
+    settingsForm?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const cfg = await invoke('update_invoice_settings', {
+          bankName: document.getElementById('cfg-inv-bank').value.trim(),
+          bankAccountName: document.getElementById('cfg-inv-an').value.trim(),
+          bankAccountNumber: document.getElementById('cfg-inv-rek').value.trim(),
+          paymentNote: document.getElementById('cfg-inv-note').value.trim(),
+          defaultTaxRate: parseFloat(document.getElementById('cfg-inv-tax').value) || 0,
+          issuedCity: document.getElementById('cfg-inv-city').value.trim(),
+          signerName: document.getElementById('cfg-inv-signer').value.trim(),
+          signerTitle: document.getElementById('cfg-inv-title').value.trim(),
+          signatureMode: document.getElementById('cfg-inv-sig-mode').value,
+        });
+        applyInvSettingsToDialog(cfg);
+        await refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() });
+        if (!state.invEditingId) {
+          document.getElementById('inv-signature-mode').value = cfg.signature_mode;
+          document.getElementById('inv-tax-rate').value = String(cfg.default_tax_rate);
+          populateInvBankSelect();
+        }
+        settingsDialog?.close();
+        await refreshInvPreview(state.invPreviewRow ? rowToInvoiceRenderPayload(state.invPreviewRow) : null);
+        showInvStatus('Pengaturan default invoice & bank disimpan.', 'success');
+      } catch (err) {
+        appError(String(err), 'Gagal');
+      }
+    });
+
+    initInvCatalogDialog();
+  }
+
+  function initInvCatalogDialog() {
+    const dlg = document.getElementById('dialog-inv-catalog');
+    if (!dlg) return;
+    const tabItems = document.getElementById('tab-inv-cat-items');
+    const tabBanks = document.getElementById('tab-inv-cat-banks');
+    const panelItems = document.getElementById('panel-inv-cat-items');
+    const panelBanks = document.getElementById('panel-inv-cat-banks');
+    const statusEl = document.getElementById('inv-catalog-status');
+    const confirmBox = document.getElementById('inv-catalog-confirm');
+    const confirmText = document.getElementById('inv-catalog-confirm-text');
+    let pendingDelete = null;
+
+    const showDlgStatus = (msg, type = 'info') => {
+      if (!statusEl) return;
+      if (!msg) {
+        statusEl.classList.add('hidden');
+        statusEl.textContent = '';
+        return;
+      }
+      statusEl.className = `cert-status-line ${type}`;
+      statusEl.textContent = msg;
+    };
+
+    const setConfirm = (text, fn) => {
+      pendingDelete = fn || null;
+      if (!confirmBox) return;
+      if (!text || !fn) {
+        confirmBox.classList.add('hidden');
+        return;
+      }
+      if (confirmText) confirmText.textContent = text;
+      confirmBox.classList.remove('hidden');
+    };
+
+    const switchTab = (tab) => {
+      const isItems = tab !== 'banks';
+      tabItems?.classList.toggle('is-active', isItems);
+      tabItems?.setAttribute('aria-selected', isItems ? 'true' : 'false');
+      tabBanks?.classList.toggle('is-active', !isItems);
+      tabBanks?.setAttribute('aria-selected', !isItems ? 'true' : 'false');
+      panelItems?.classList.toggle('hidden', !isItems);
+      panelBanks?.classList.toggle('hidden', isItems);
+      setConfirm(null, null);
+    };
+
+    const resetItemForm = () => {
+      document.getElementById('inv-cat-item-id').value = '';
+      document.getElementById('inv-cat-item-type').value = getSelectedInvType();
+      document.getElementById('inv-cat-item-name').value = '';
+      document.getElementById('inv-cat-item-price').value = '0';
+      document.getElementById('btn-inv-cat-item-save').textContent = 'Simpan Item';
+    };
+
+    const resetBankForm = () => {
+      document.getElementById('inv-cat-bank-id').value = '';
+      document.getElementById('inv-cat-bank-name').value = '';
+      document.getElementById('inv-cat-bank-holder').value = '';
+      document.getElementById('inv-cat-bank-number').value = '';
+      document.getElementById('inv-cat-bank-default').checked = false;
+      document.getElementById('btn-inv-cat-bank-save').textContent = 'Simpan Rekening';
+    };
+
+    const renderItemsList = () => {
+      const list = document.getElementById('inv-cat-items-list');
+      if (!list) return;
+      const filterType = document.getElementById('inv-cat-item-filter')?.value || 'all';
+      const rows = (state.invCatalogItems || []).filter(
+        (it) => filterType === 'all' || it.item_type === filterType
+      );
+      if (!rows.length) {
+        list.innerHTML = '<div class="text-muted text-center p-4">Belum ada item tersimpan pada katalog.</div>';
+        return;
+      }
+      list.innerHTML = rows.map((it) => `
+        <div class="cert-catalog-row">
+          <div>
+            <strong>${escapeHtml(it.name)}</strong>
+            <div class="text-muted font-mono" style="font-size: 11.5px;">
+              ${it.item_type === 'room' ? 'Kamar' : 'Resto'} · ${escapeHtml(formatRupiah(it.unit_price))}
+            </div>
+          </div>
+          <div class="cert-row-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-inv-cat-edit-item="${escapeHtml(it.id)}">Edit</button>
+            <button type="button" class="btn btn-danger btn-sm" data-inv-cat-del-item="${escapeHtml(it.id)}">Hapus</button>
+          </div>
+        </div>
+      `).join('');
+    };
+
+    const renderBanksList = () => {
+      const list = document.getElementById('inv-cat-banks-list');
+      if (!list) return;
+      const banks = state.invBankAccounts || [];
+      if (!banks.length) {
+        list.innerHTML = '<div class="text-muted text-center p-4">Belum ada rekening bank tersimpan.</div>';
+        return;
+      }
+      list.innerHTML = banks.map((b) => `
+        <div class="cert-catalog-row">
+          <div>
+            <strong>${escapeHtml(b.bank_name)}</strong> ${b.is_default ? '<span class="inv-status-pill is-paid">Utama</span>' : ''}
+            <div class="text-muted" style="font-size: 11.5px;">
+              ${escapeHtml(b.account_name)} · <span class="font-mono">${escapeHtml(b.account_number)}</span>
+            </div>
+          </div>
+          <div class="cert-row-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-inv-cat-edit-bank="${escapeHtml(b.id)}">Edit</button>
+            <button type="button" class="btn btn-danger btn-sm" data-inv-cat-del-bank="${escapeHtml(b.id)}">Hapus</button>
+          </div>
+        </div>
+      `).join('');
+    };
+
+    document.getElementById('btn-inv-catalog')?.addEventListener('click', async () => {
+      showDlgStatus('');
+      setConfirm(null, null);
+      resetItemForm();
+      resetBankForm();
+      await refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() });
+      renderItemsList();
+      renderBanksList();
+      switchTab('items');
+      dlg.showModal();
+    });
+
+    document.getElementById('btn-close-inv-catalog')?.addEventListener('click', () => dlg.close());
+    tabItems?.addEventListener('click', () => switchTab('items'));
+    tabBanks?.addEventListener('click', () => switchTab('banks'));
+    document.getElementById('inv-cat-item-filter')?.addEventListener('change', renderItemsList);
+    document.getElementById('btn-inv-cat-item-new')?.addEventListener('click', resetItemForm);
+    document.getElementById('btn-inv-cat-bank-new')?.addEventListener('click', resetBankForm);
+    document.getElementById('btn-inv-cat-confirm-no')?.addEventListener('click', () => setConfirm(null, null));
+    document.getElementById('btn-inv-cat-confirm-yes')?.addEventListener('click', async () => {
+      if (typeof pendingDelete === 'function') await pendingDelete();
+    });
+
+    document.getElementById('inv-cat-items-list')?.addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-inv-cat-edit-item]');
+      const delBtn = e.target.closest('[data-inv-cat-del-item]');
+      if (editBtn) {
+        const id = parseInt(editBtn.dataset.invCatEditItem, 10);
+        const row = (state.invCatalogItems || []).find((r) => r.id === id);
+        if (!row) return;
+        document.getElementById('inv-cat-item-id').value = String(row.id);
+        document.getElementById('inv-cat-item-type').value = row.item_type;
+        document.getElementById('inv-cat-item-name').value = row.name;
+        document.getElementById('inv-cat-item-price').value = String(row.unit_price);
+        document.getElementById('btn-inv-cat-item-save').textContent = 'Perbarui Item';
+      } else if (delBtn) {
+        const id = parseInt(delBtn.dataset.invCatDelItem, 10);
+        const row = (state.invCatalogItems || []).find((r) => r.id === id);
+        if (!row) return;
+        setConfirm(`Hapus item "${row.name}" dari katalog?`, async () => {
+          try {
+            await invoke('delete_invoice_catalog_item', { id });
+            await refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() });
+            renderItemsList();
+            resetItemForm();
+            setConfirm(null, null);
+            showDlgStatus(`Item "${row.name}" dihapus dari katalog.`, 'info');
+          } catch (err) {
+            showDlgStatus(String(err), 'error');
+          }
+        });
+      }
+    });
+
+    document.getElementById('inv-cat-banks-list')?.addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-inv-cat-edit-bank]');
+      const delBtn = e.target.closest('[data-inv-cat-del-bank]');
+      if (editBtn) {
+        const id = parseInt(editBtn.dataset.invCatEditBank, 10);
+        const row = (state.invBankAccounts || []).find((r) => r.id === id);
+        if (!row) return;
+        document.getElementById('inv-cat-bank-id').value = String(row.id);
+        document.getElementById('inv-cat-bank-name').value = row.bank_name;
+        document.getElementById('inv-cat-bank-holder').value = row.account_name;
+        document.getElementById('inv-cat-bank-number').value = row.account_number;
+        document.getElementById('inv-cat-bank-default').checked = Boolean(row.is_default);
+        document.getElementById('btn-inv-cat-bank-save').textContent = 'Perbarui Rekening';
+      } else if (delBtn) {
+        const id = parseInt(delBtn.dataset.invCatDelBank, 10);
+        const row = (state.invBankAccounts || []).find((r) => r.id === id);
+        if (!row) return;
+        setConfirm(`Hapus rekening "${row.bank_name} (${row.account_number})"?`, async () => {
+          try {
+            await invoke('delete_invoice_bank_account', { id });
+            await refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() });
+            renderBanksList();
+            resetBankForm();
+            setConfirm(null, null);
+            scheduleInvPreview(true);
+            showDlgStatus(`Rekening ${row.bank_name} dihapus.`, 'info');
+          } catch (err) {
+            showDlgStatus(String(err), 'error');
+          }
+        });
+      }
+    });
+
+    document.getElementById('form-inv-cat-item')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const rawId = document.getElementById('inv-cat-item-id').value;
+      const payload = {
+        id: rawId ? parseInt(rawId, 10) : null,
+        item_type: document.getElementById('inv-cat-item-type').value,
+        name: document.getElementById('inv-cat-item-name').value.trim(),
+        unit_price: parseFloat(document.getElementById('inv-cat-item-price').value) || 0,
+      };
+      try {
+        const saved = await invoke('save_invoice_catalog_item', { payload });
+        await refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() });
+        renderItemsList();
+        resetItemForm();
+        showDlgStatus(`Item "${saved.name}" disimpan ke katalog.`, 'success');
+      } catch (err) {
+        showDlgStatus(String(err), 'error');
+      }
+    });
+
+    document.getElementById('form-inv-cat-bank')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const rawId = document.getElementById('inv-cat-bank-id').value;
+      const payload = {
+        id: rawId ? parseInt(rawId, 10) : null,
+        bank_name: document.getElementById('inv-cat-bank-name').value.trim(),
+        account_name: document.getElementById('inv-cat-bank-holder').value.trim(),
+        account_number: document.getElementById('inv-cat-bank-number').value.trim(),
+        is_default: document.getElementById('inv-cat-bank-default').checked,
+      };
+      try {
+        const saved = await invoke('save_invoice_bank_account', { payload });
+        await refreshInvCatalogAndBanks({ preferredBank: saved.is_default ? null : getSelectedInvBankDetails() });
+        if (saved.is_default) {
+          const cfg = await invoke('get_invoice_settings').catch(() => null);
+          if (cfg) applyInvSettingsToDialog(cfg);
+        }
+        renderBanksList();
+        resetBankForm();
+        scheduleInvPreview(true);
+        showDlgStatus(`Rekening ${saved.bank_name} (${saved.account_number}) disimpan.`, 'success');
+      } catch (err) {
+        showDlgStatus(String(err), 'error');
+      }
+    });
+  }
+
   // DOM Content Loaded Entrypoint
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('form').forEach(form => {
-      if (['form-certificate', 'form-cert-filter', 'form-cert-settings', 'form-catalog-dept', 'form-catalog-prog'].includes(form.id)) return;
+      if (['form-certificate', 'form-cert-filter', 'form-cert-settings', 'form-catalog-dept', 'form-catalog-prog', 'form-invoice', 'form-inv-filter', 'form-inv-settings', 'form-inv-cat-item', 'form-inv-cat-bank'].includes(form.id)) return;
       form.addEventListener('submit', (e) => e.preventDefault());
     });
     initAuth();
@@ -5554,6 +7835,7 @@
     initOptimizerModule();
     initTourismModule();
     initCertificatesModule();
+    initInvoicesModule();
     initSettingsModal();
     initModalsDismiss();
     (async () => {

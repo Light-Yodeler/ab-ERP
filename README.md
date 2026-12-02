@@ -1,11 +1,12 @@
 # Anda ERP
 
-Anda ERP (v1.8.0) adalah aplikasi desktop untuk pencatatan pendapatan harian, pelaporan pajak daerah, pendataan wisatawan, serta pembuatan dan pengarsipan sertifikat training pada unit usaha Anda Bungalows dan Anda Restaurant di Lombok Tengah. Aplikasi berjalan lokal tanpa server eksternal di atas Tauri v2, backend Rust, SQLite via `rusqlite` dalam mode WAL, serta antarmuka HTML5, CSS, dan JavaScript.
+Anda ERP (v1.9.0) adalah aplikasi desktop untuk pencatatan pendapatan harian, pelaporan pajak daerah, pendataan wisatawan, pembuatan dan pengarsipan invoice tamu kamar dan restoran, serta pembuatan dan pengarsipan sertifikat training pada unit usaha Anda Bungalows dan Anda Restaurant di Lombok Tengah. Aplikasi berjalan lokal tanpa server eksternal di atas Tauri v2, backend Rust, SQLite via `rusqlite` dalam mode WAL, serta antarmuka HTML5, CSS, dan JavaScript.
 
 ---
 
 ## Fitur Utama
 
+* Generator dan Arsip Invoice Kamar & Resto (`FEAT-11`) menyediakan pembuatan tagihan mandiri (tidak memengaruhi Buku Besar maupun Rekap Pajak) untuk unit Kamar (`Qty x Nights x Price`) dan Resto (`Qty x Price` atau `Qty x Days x Price`), dilengkapi auto-save draf & antrean **Hold** di SQLite, katalog item kamar/resto dan multi-rekening bank di database (dengan input manual tetap fleksibel), revisi item, diskon (`%` / `Rp`), pajak opsional, dan Down Payment, penomoran otomatis monoton `INV/KMR/...` dan `INV/RST/...`, status otomatis (`unpaid` / `dp` / `paid` / `void`), 3 mode tanda tangan (`digital`, basah, atau tanpa tanda tangan), tata letak A4 Portrait rapat lengkap dengan ucapan terima kasih, pratinjau SVG langsung, ekspor PDF vektor 1-klik, dan cetak printer.
 * Rekapitulasi pajak daerah bulanan menyusun kalender harian dari tanggal 1 hingga akhir bulan, menghitung pajak daerah sesuai tarif unit atau bawaan 10%, menampilkan grafik batang SVG, dan menyediakan cetak A4 landscape serta ekspor CSV.
 * Pendataan Wisatawan Form 1 Dinas Pariwisata membagi periode bulan ke empat minggu, memisahkan tamu domestik dan mancanegara, serta menghitung okupansi malam kamar (*room-night*) dan tempat tidur (*bed-night*).
 * Generator dan Arsip Sertifikat Training (`FEAT-10`) mendukung kertas F4 Horizontal (`330 x 215 mm`, bawaan) dan A4 Horizontal (`297 x 210 mm`), katalog Departemen Hospitality (`departments`) dan Jenis Program (`program_types`) tersimpan di SQLite lengkap dengan deskripsi program serta daftar kompetensi berbahasa Inggris per departemen, penomoran otomatis atomik `NNN/ABR-{KODE}/{BULAN_ROMAWI}/{TAHUN}` (`ABR-ROT` untuk rotasi multi-divisi, `certificate_sequences`) per tahun tanpa duplikasi, normalisasi huruf kapital nama dan gelar, template kalimat bervariabel yang dapat disesuaikan, baris terbit `Issued in [kota], on [tanggal]`, font OFL dan logo transparan terbundel, input rotasi lintas divisi dengan pemeriksaan kesesuaian durasi, pratinjau SVG langsung, ekspor PDF vektor dan PNG 300 DPI, cetak printer tanpa margin, auto-save draf per akun, serta riwayat SQLite dengan peran `admin` dan `staff`.
@@ -20,15 +21,16 @@ Anda ERP (v1.8.0) adalah aplikasi desktop untuk pencatatan pendapatan harian, pe
 
 | Berkas / Direktori | Peran dalam Sistem |
 |---|---|
-| [src-tauri/src/db.rs](src-tauri/src/db.rs) | Koneksi SQLite WAL (`rusqlite`), skema 10 tabel (`units`, `transactions`, `settings`, `import_logs`, `users`, `room_reservations`, `training_certificates`, `departments`, `program_types`, `certificate_sequences`), paginasi SQL, CRUD tersinkronisasi, dan backup/restore. |
+| [src-tauri/src/db.rs](src-tauri/src/db.rs) | Koneksi SQLite WAL (`rusqlite`), skema 13 tabel (`units`, `transactions`, `settings`, `import_logs`, `users`, `room_reservations`, `training_certificates`, `departments`, `program_types`, `certificate_sequences`, `invoices`, `invoice_items`, `invoice_sequences`), paginasi SQL, CRUD tersinkronisasi, dan backup/restore. |
 | [src-tauri/src/auth.rs](src-tauri/src/auth.rs) | Hashing dan verifikasi PIN PBKDF2-HMAC-SHA512 waktu-konstan serta pengelolaan akun peran `admin` dan `staff`. |
 | [src-tauri/src/certificate.rs](src-tauri/src/certificate.rs) | Renderer SVG kanonik F4/A4, konversi PDF vektor (`svg2pdf`) dan PNG 300 DPI (`resvg`/`tiny-skia`), pengelola aset PNG/JPEG, serta font OFL terbundel. |
+| [src-tauri/src/invoice.rs](src-tauri/src/invoice.rs) | Kalkulator tagihan Invoice Kamar & Resto (`compute_invoice_totals()`), renderer SVG kanonik A4 Portrait 3 mode tanda tangan, dan konversi PDF vektor (`svg2pdf`). |
 | [src-tauri/src/excel_importer.rs](src-tauri/src/excel_importer.rs) | Pratinjau impor, deteksi duplikat SHA-256, parser tanggal fleksibel multi-format, dan penulisan atomik ke SQLite. |
 | [src-tauri/src/tax_report.rs](src-tauri/src/tax_report.rs) | Kalkulasi rekap pajak bulanan dan statistik Form 1 Dinas Pariwisata untuk asal domestik maupun mancanegara. |
 | [src-tauri/src/optimizer.rs](src-tauri/src/optimizer.rs) | Solver subset-sum paralel (Rayon), deteksi konflik malam-kamar, dan pemeriksaan anomali kamar/tanggal. |
 | [src-tauri/src/excel.rs](src-tauri/src/excel.rs) | Analisis workbook 2 kolom/13 kolom (`DD/MM/YY`), ekspor bersih 13 kolom dan rekap Ledger via `umya-spreadsheet`, serta generator template unduhan. |
 | [src-tauri/src/commands.rs](src-tauri/src/commands.rs) & [src-tauri/src/lib.rs](src-tauri/src/lib.rs) | Registrasi command IPC Tauri, penjagaan sesi dan otorisasi `admin`, serta konfigurasi dialog sistem. |
-| [src/index.html](src/index.html), [src/style.css](src/style.css), [src/app.js](src/app.js) | Antarmuka desktop 6 tab modul kerja, layar login PIN, tema terang/gelap, tata letak cetak A4 dan F4, font lokal `src/assets/fonts/`, dan pemanggilan IPC frontend. |
+| [src/index.html](src/index.html), [src/style.css](src/style.css), [src/app.js](src/app.js) | Antarmuka desktop 7 tab modul kerja, layar login PIN, tema terang/gelap, tata letak cetak A4 dan F4, font lokal `src/assets/fonts/`, dan pemanggilan IPC frontend. |
 
 ---
 
@@ -52,7 +54,7 @@ npm run dev
 npm run build
 ```
 
-Perintah build rilis menulis hasil bundel ke direktori `src-tauri/target/release/bundle/`. Pada rilis `1.8.0`, bundel aplikasi macOS (`Anda ERP.app`) berukuran 15,35 MiB (15,28 MiB terpasang).
+Perintah build rilis menulis hasil bundel ke direktori `src-tauri/target/release/bundle/`. Pada rilis `1.9.0`, bundel aplikasi macOS (`Anda ERP.app`) berukuran 15,55 MiB.
 
 ---
 
@@ -66,5 +68,5 @@ node --check src/app.js
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Rangkaian `cargo test` menjalankan 27 kasus uji yang tersebar di unit test [src-tauri/src/lib.rs](src-tauri/src/lib.rs) (2 kasus), [tests/certificate_tests.rs](tests/certificate_tests.rs) (9 kasus: penomoran `ABR-{KODE}`/`ABR-ROT` dan non-reuse urutan tahunan, CRUD/paginasi tanggal fleksibel, resolusi font & geometri SVG F4/A4 rotasi 2-3 divisi, PDF MediaBox & PNG 300 DPI, validasi aset, regresi batas negatif/migrasi/TTD multi-baris, CRUD & preservasi urutan katalog departemen/program, normalisasi nama/gelar & template bervariabel, serta penguncian nomor pasca terbit & pemblokiran durasi divisi berlebih), [tests/erp_core_tests.rs](tests/erp_core_tests.rs) (8 kasus: autentikasi, CRUD dan sinkronisasi tanggal fleksibel, rekap pajak, impor 13 kolom, Form 1, dan backup/restore), [tests/optimizer_tests.rs](tests/optimizer_tests.rs) (7 kasus: solver subset-sum, ekspor berumus 2 kolom/13 kolom, pencegahan bentrok jadwal kamar termasuk tanggal teks `DD/MM-YY`), serta [tests/smoke_verify.rs](tests/smoke_verify.rs) (1 kasus).
+Rangkaian `cargo test` menjalankan 32 kasus uji yang tersebar di unit test [src-tauri/src/lib.rs](src-tauri/src/lib.rs) (2 kasus), [tests/certificate_tests.rs](tests/certificate_tests.rs) (9 kasus: penomoran `ABR-{KODE}`/`ABR-ROT` dan non-reuse urutan tahunan, CRUD/paginasi tanggal fleksibel, resolusi font & geometri SVG F4/A4 rotasi 2-3 divisi, PDF MediaBox & PNG 300 DPI, validasi aset, regresi batas negatif/migrasi/TTD multi-baris, CRUD & preservasi urutan katalog departemen/program, normalisasi nama/gelar & template bervariabel, serta penguncian nomor pasca terbit & pemblokiran durasi divisi berlebih), [tests/invoice_tests.rs](tests/invoice_tests.rs) (5 kasus: penomoran independen `INV/KMR`/`INV/RST` dan non-reuse urutan tahunan, kalkulasi Kamar/Resto termasuk diskon `%`/`Rp`, pajak opsional, DP dan status `unpaid`/`dp`/`paid` serta isolasi standalone, penyuntingan invoice tersimpan dengan penguncian nomor/tipe & penjagaan `void`, validasi batas input negatif/kosong/maksimal 25 item, serta 3 mode tanda tangan dan PDF A4 Portrait), [tests/erp_core_tests.rs](tests/erp_core_tests.rs) (8 kasus: autentikasi, CRUD dan sinkronisasi tanggal fleksibel, rekap pajak, impor 13 kolom, Form 1, dan backup/restore), [tests/optimizer_tests.rs](tests/optimizer_tests.rs) (7 kasus: solver subset-sum, ekspor berumus 2 kolom/13 kolom, pencegahan bentrok jadwal kamar termasuk tanggal teks `DD/MM-YY`), serta [tests/smoke_verify.rs](tests/smoke_verify.rs) (1 kasus).
 

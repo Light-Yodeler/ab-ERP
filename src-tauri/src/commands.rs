@@ -12,6 +12,11 @@ use crate::excel::{
     ExcelAnalysis, ALL_WORLD_COUNTRIES, INDONESIAN_REGIONS,
 };
 use crate::excel_importer::{import_excel, preview_excel_import, ImportOptions, ImportPreview, ImportResult};
+use crate::invoice::{
+    self, InvoiceBankAccountInput, InvoiceBankAccountRow, InvoiceCatalogItemInput,
+    InvoiceCatalogItemRow, InvoiceHoldInput, InvoiceHoldRow, InvoiceInput, InvoicePreviewInput,
+    InvoiceRenderData, InvoiceRow, InvoiceSettingsPayload, PaginatedInvoices,
+};
 use crate::optimizer::{solve_subset as run_solver, SolverOptions, SolverResult, TransactionItem};
 use crate::tax_report::{
     generate_tax_recap, generate_tourism_report, TaxRecapReport, TourismFormReport,
@@ -1029,4 +1034,314 @@ pub fn delete_program_type(state: State<'_, AppState>, id: i64) -> Result<(), St
     require_admin(&state)?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     db::delete_program_type(&conn, id)
+}
+
+// ==========================================
+// Invoices Commands (Room & Restaurant - FEAT-11)
+// ==========================================
+
+fn build_invoice_render_data(
+    state: &State<'_, AppState>,
+    payload: &InvoicePreviewInput,
+) -> Result<InvoiceRenderData, String> {
+    let settings = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::get_settings(&conn)?
+    };
+    Ok(InvoiceRenderData::from_preview_input(
+        payload,
+        &state.cert_assets_dir,
+        &settings,
+    ))
+}
+
+#[tauri::command]
+pub fn get_invoices(
+    state: State<'_, AppState>,
+    invoice_type: Option<String>,
+    status: Option<String>,
+    year: Option<String>,
+    search: Option<String>,
+    page: Option<usize>,
+    page_size: Option<usize>,
+) -> Result<PaginatedInvoices, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_paginated_invoices(
+        &conn,
+        invoice_type.as_deref(),
+        status.as_deref(),
+        year.as_deref(),
+        search.as_deref(),
+        page.unwrap_or(1),
+        page_size.unwrap_or(25),
+    )
+}
+
+#[tauri::command]
+pub fn get_invoice_detail(state: State<'_, AppState>, id: i64) -> Result<InvoiceRow, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_by_id(&conn, id)
+}
+
+#[tauri::command]
+pub fn get_invoice_years(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_years(&conn)
+}
+
+#[tauri::command]
+pub fn get_next_invoice_no(
+    state: State<'_, AppState>,
+    invoice_type: String,
+    year: Option<i32>,
+    month: Option<u32>,
+) -> Result<String, String> {
+    require_authenticated(&state)?;
+    let now = chrono::Local::now().date_naive();
+    let target_year = year.unwrap_or_else(|| chrono::Datelike::year(&now));
+    let target_month = month.unwrap_or_else(|| chrono::Datelike::month(&now));
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_next_invoice_number(&conn, &invoice_type, target_year, target_month)
+}
+
+#[tauri::command]
+pub fn create_invoice(
+    state: State<'_, AppState>,
+    payload: InvoiceInput,
+) -> Result<InvoiceRow, String> {
+    let caller = require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::create_invoice(&conn, &payload, Some(&caller.username))
+}
+
+#[tauri::command]
+pub fn update_invoice(
+    state: State<'_, AppState>,
+    id: i64,
+    payload: InvoiceInput,
+) -> Result<InvoiceRow, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::update_invoice(&conn, id, &payload)
+}
+
+#[tauri::command]
+pub fn set_invoice_status(
+    state: State<'_, AppState>,
+    id: i64,
+    status: String,
+) -> Result<InvoiceRow, String> {
+    require_admin(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::set_invoice_status(&conn, id, &status)
+}
+
+#[tauri::command]
+pub fn delete_invoice(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    require_admin(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice(&conn, id)
+}
+
+#[tauri::command]
+pub fn preview_invoice_svg(
+    state: State<'_, AppState>,
+    payload: InvoicePreviewInput,
+) -> Result<String, String> {
+    require_authenticated(&state)?;
+    let data = build_invoice_render_data(&state, &payload)?;
+    Ok(invoice::render_invoice_svg(&data))
+}
+
+#[tauri::command]
+pub fn export_invoice_pdf(
+    state: State<'_, AppState>,
+    payload: InvoicePreviewInput,
+) -> Result<String, String> {
+    require_authenticated(&state)?;
+    let data = build_invoice_render_data(&state, &payload)?;
+    let default_name = format!(
+        "Invoice_{}_{}.pdf",
+        sanitize_filename_segment(&data.invoice_no),
+        sanitize_filename_segment(&data.bill_to)
+    );
+    let dialog = rfd::FileDialog::new()
+        .add_filter("PDF Document (*.pdf)", &["pdf"])
+        .set_file_name(&default_name)
+        .save_file();
+
+    let Some(target_path) = dialog else {
+        return Ok("Ekspor dibatalkan oleh pengguna.".to_string());
+    };
+
+    invoice::export_invoice_pdf(&data, &target_path)?;
+    Ok(format!(
+        "Invoice PDF berhasil disimpan ke: {}",
+        target_path.display()
+    ))
+}
+
+#[tauri::command]
+pub fn print_invoice(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
+    run_print_with_margins(window, title, 0.0f64)
+}
+
+#[tauri::command]
+pub fn get_invoice_settings(state: State<'_, AppState>) -> Result<InvoiceSettingsPayload, String> {
+    require_authenticated(&state)?;
+    let settings = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::get_settings(&conn)?
+    };
+    Ok(invoice::build_invoice_settings_payload(
+        &state.cert_assets_dir,
+        &settings,
+    ))
+}
+
+#[tauri::command]
+pub fn update_invoice_settings(
+    state: State<'_, AppState>,
+    bank_name: String,
+    bank_account_name: String,
+    bank_account_number: String,
+    payment_note: String,
+    default_tax_rate: f64,
+    issued_city: String,
+    signer_name: String,
+    signer_title: String,
+    signature_mode: String,
+) -> Result<InvoiceSettingsPayload, String> {
+    require_admin(&state)?;
+    let clean_bank = bank_name.trim();
+    let clean_an = bank_account_name.trim();
+    let clean_rek = bank_account_number.trim();
+    let clean_signer = signer_name.trim();
+    let clean_title = signer_title.trim();
+    if clean_bank.is_empty() || clean_an.is_empty() || clean_rek.is_empty() {
+        return Err("Nama bank, A/N, dan nomor rekening tidak boleh kosong.".to_string());
+    }
+    if clean_signer.is_empty() || clean_title.is_empty() {
+        return Err("Nama penandatangan dan jabatan tidak boleh kosong.".to_string());
+    }
+    if !default_tax_rate.is_finite() || !(0.0..=100.0).contains(&default_tax_rate) {
+        return Err("Tarif pajak bawaan harus antara 0% dan 100%.".to_string());
+    }
+    let clean_mode = invoice::normalize_signature_mode(
+        Some(&signature_mode),
+        invoice::DEFAULT_SIGNATURE_MODE,
+    )?;
+
+    let clean_note = if payment_note.trim().is_empty() {
+        invoice::DEFAULT_PAYMENT_NOTE.to_string()
+    } else {
+        payment_note.trim().to_string()
+    };
+    let clean_city = if issued_city.trim().is_empty() {
+        invoice::DEFAULT_ISSUED_CITY.to_string()
+    } else {
+        issued_city.trim().to_string()
+    };
+
+    let mut updates = HashMap::new();
+    updates.insert("invBankName".to_string(), clean_bank.to_string());
+    updates.insert("invBankAccountName".to_string(), clean_an.to_string());
+    updates.insert("invBankAccountNumber".to_string(), clean_rek.to_string());
+    updates.insert("invPaymentNote".to_string(), clean_note);
+    updates.insert("invDefaultTaxRate".to_string(), format!("{}", default_tax_rate));
+    updates.insert("invIssuedCity".to_string(), clean_city);
+    updates.insert("invSignerName".to_string(), clean_signer.to_string());
+    updates.insert("invSignerTitle".to_string(), clean_title.to_string());
+    updates.insert("invSignatureMode".to_string(), clean_mode);
+
+    let settings = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::update_settings(&conn, &updates)?;
+        let _ = db::upsert_default_invoice_bank_from_settings(&conn, clean_bank, clean_an, clean_rek);
+        db::get_settings(&conn)?
+    };
+    Ok(invoice::build_invoice_settings_payload(
+        &state.cert_assets_dir,
+        &settings,
+    ))
+}
+
+#[tauri::command]
+pub fn get_invoice_holds(state: State<'_, AppState>) -> Result<Vec<InvoiceHoldRow>, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_holds(&conn)
+}
+
+#[tauri::command]
+pub fn save_invoice_hold(
+    state: State<'_, AppState>,
+    payload: InvoiceHoldInput,
+) -> Result<InvoiceHoldRow, String> {
+    let caller = require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::save_invoice_hold(&conn, &payload, Some(&caller.username))
+}
+
+#[tauri::command]
+pub fn delete_invoice_hold(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice_hold(&conn, id)
+}
+
+#[tauri::command]
+pub fn get_invoice_catalog_items(
+    state: State<'_, AppState>,
+    item_type: Option<String>,
+) -> Result<Vec<InvoiceCatalogItemRow>, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_catalog_items(&conn, item_type.as_deref())
+}
+
+#[tauri::command]
+pub fn save_invoice_catalog_item(
+    state: State<'_, AppState>,
+    payload: InvoiceCatalogItemInput,
+) -> Result<InvoiceCatalogItemRow, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::save_invoice_catalog_item(&conn, &payload)
+}
+
+#[tauri::command]
+pub fn delete_invoice_catalog_item(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice_catalog_item(&conn, id)
+}
+
+#[tauri::command]
+pub fn get_invoice_bank_accounts(
+    state: State<'_, AppState>,
+) -> Result<Vec<InvoiceBankAccountRow>, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::get_invoice_bank_accounts(&conn)
+}
+
+#[tauri::command]
+pub fn save_invoice_bank_account(
+    state: State<'_, AppState>,
+    payload: InvoiceBankAccountInput,
+) -> Result<InvoiceBankAccountRow, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::save_invoice_bank_account(&conn, &payload)
+}
+
+#[tauri::command]
+pub fn delete_invoice_bank_account(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_invoice_bank_account(&conn, id)
 }

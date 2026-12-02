@@ -91,6 +91,28 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | `get_program_types` | `{}` | `Vec<ProgramTypeRow>` | Mengambil daftar jenis program pelatihan beserta durasi standarnya |
 | `save_program_type` | `{ payload }` | `ProgramTypeRow` | Menambah atau memperbarui jenis program sertifikat (khusus Admin) |
 | `delete_program_type` | `{ id }` | `()` | Menghapus jenis program sertifikat dari database (khusus Admin) |
+| `get_invoices` | `{ invoiceType?, status?, year?, search?, page?, pageSize? }` | `PaginatedInvoices` | Mengambil riwayat invoice kamar/resto beserta rincian item, ringkasan status, filter, dan paginasi |
+| `get_invoice_detail` | `{ id }` | `InvoiceRow` | Mengambil detail 1 invoice beserta daftar itemnya |
+| `get_invoice_years` | `{}` | `Vec<String>` | Mengambil daftar tahun terbit invoice unik menurun |
+| `get_next_invoice_no` | `{ invoiceType, year?, month? }` | `String` | Menghasilkan pratinjau nomor urut `INV/{KMR|RST}/{ROMAWI}/{TAHUN}/{NNN}` berikutnya |
+| `create_invoice` | `{ payload }` | `InvoiceRow` | Memvalidasi hitungan, mengunci snapshot rekening/pengaturan, dan menyimpan invoice beserta item atomik |
+| `update_invoice` | `{ id, payload }` | `InvoiceRow` | Memperbarui invoice aktif (item, Qty, Nights/Days, diskon, pajak, DP, mode TTD) dengan nomor & tipe terkunci |
+| `set_invoice_status` | `{ id, status }` | `InvoiceRow` | Membatalkan (`void`) atau mengaktifkan kembali (`activate`) invoice (khusus Admin) |
+| `delete_invoice` | `{ id }` | `()` | Menghapus permanen rekaman invoice beserta item terkait (khusus Admin) |
+| `preview_invoice_svg` | `{ payload }` | `String` | Menghasilkan dokumen SVG kanonik A4 Portrait (`210 x 297 mm`) untuk pratinjau langsung |
+| `export_invoice_pdf` | `{ payload }` | `String` | Mengekspor invoice PDF vektor A4 Portrait lewat dialog simpan berkas |
+| `print_invoice` | `{ title? }` | `()` | Membuka dialog pencetakan sistem A4 Portrait tanpa margin untuk invoice |
+| `get_invoice_settings` | `{}` | `InvoiceSettingsPayload` | Mengambil pengaturan rekening bank default, instruksi pembayaran, tarif pajak bawaan, penandatangan, mode TTD, dan URI aset |
+| `update_invoice_settings` | `{ bankName, bankAccountName, bankAccountNumber, paymentNote, defaultTaxRate, issuedCity, signerName, signerTitle, signatureMode }` | `InvoiceSettingsPayload` | Memperbarui pengaturan default invoice & rekening bank (khusus Admin) |
+| `get_invoice_holds` | `{}` | `Vec<InvoiceHoldRow>` | Mengambil daftar invoice yang ditahan (Hold) dari database lokal |
+| `save_invoice_hold` | `{ payload }` | `InvoiceHoldRow` | Menyimpan atau memperbarui draf invoice yang ditahan (Hold) |
+| `delete_invoice_hold` | `{ id }` | `()` | Menghapus satu rekaman Hold invoice setelah dilanjutkan atau dibatalkan |
+| `get_invoice_catalog_items` | `{ itemType? }` | `Vec<InvoiceCatalogItemRow>` | Mengambil daftar item kamar & resto tersimpan untuk pemilih item |
+| `save_invoice_catalog_item` | `{ payload }` | `InvoiceCatalogItemRow` | Menambah atau mengubah item kamar/resto dalam katalog invoice |
+| `delete_invoice_catalog_item` | `{ id }` | `()` | Menghapus item dari katalog invoice |
+| `get_invoice_bank_accounts` | `{}` | `Vec<InvoiceBankAccountRow>` | Mengambil daftar rekening bank pembayaran yang tersimpan |
+| `save_invoice_bank_account` | `{ payload }` | `InvoiceBankAccountRow` | Menambah atau memperbarui rekening bank pembayaran invoice |
+| `delete_invoice_bank_account` | `{ id }` | `()` | Menghapus rekening bank pembayaran dari daftar tersimpan |
 
 ---
 
@@ -264,6 +286,95 @@ Menyimpan batas urutan tertinggi nomor sertifikat per tahun (`last_seq`) secara 
 CREATE TABLE IF NOT EXISTS certificate_sequences (
     year INTEGER PRIMARY KEY,
     last_seq INTEGER NOT NULL DEFAULT 0
+);
+```
+
+### Tabel `invoices`, `invoice_items`, dan `invoice_sequences`
+Menyimpan dokumen invoice Kamar (`room`) dan Resto (`restaurant`) secara mandiri beserta rincian item tagihan dan urutan nomor tahunan per jenis tanpa memengaruhi tabel `transactions` maupun `room_reservations`.
+```sql
+CREATE TABLE IF NOT EXISTS invoices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_no TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    invoice_type TEXT NOT NULL CHECK(invoice_type IN ('room', 'restaurant')),
+    bill_to TEXT NOT NULL,
+    bill_to_contact TEXT,
+    issue_date TEXT NOT NULL,
+    payment_due TEXT NOT NULL,
+    check_in_date TEXT,
+    check_out_date TEXT,
+    event_date TEXT,
+    discount_type TEXT NOT NULL DEFAULT 'none' CHECK(discount_type IN ('none', 'percent', 'amount')),
+    discount_value REAL NOT NULL DEFAULT 0,
+    discount_amount REAL NOT NULL DEFAULT 0,
+    tax_enabled INTEGER NOT NULL DEFAULT 0,
+    tax_rate REAL NOT NULL DEFAULT 10.0,
+    tax_amount REAL NOT NULL DEFAULT 0,
+    subtotal REAL NOT NULL DEFAULT 0,
+    total_amount REAL NOT NULL DEFAULT 0,
+    down_payment REAL NOT NULL DEFAULT 0,
+    balance_due REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid', 'dp', 'paid', 'void')),
+    notes TEXT,
+    bank_name TEXT NOT NULL DEFAULT 'Bank BRI',
+    bank_account_name TEXT NOT NULL DEFAULT 'Muhammad Syahid Rama',
+    bank_account_number TEXT NOT NULL DEFAULT '0191-0109-2262-508',
+    payment_note TEXT NOT NULL DEFAULT '',
+    issued_city TEXT NOT NULL DEFAULT 'Kuta',
+    signer_name TEXT NOT NULL DEFAULT 'Agus Sumardi Wijaya',
+    signer_title TEXT NOT NULL DEFAULT 'Manager',
+    signature_mode TEXT NOT NULL DEFAULT 'digital' CHECK(signature_mode IN ('digital', 'wet', 'none')),
+    created_by TEXT,
+    created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+    updated_at DATETIME DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS invoice_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL,
+    qty REAL NOT NULL DEFAULT 1,
+    duration REAL,
+    unit_price REAL NOT NULL DEFAULT 0,
+    line_total REAL NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS invoice_sequences (
+    invoice_type TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (invoice_type, year)
+);
+
+CREATE TABLE IF NOT EXISTS invoice_holds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_type TEXT NOT NULL CHECK(invoice_type IN ('room', 'restaurant')),
+    bill_to TEXT NOT NULL DEFAULT '',
+    total_amount REAL NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    created_by TEXT,
+    updated_at DATETIME DEFAULT (datetime('now', 'localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS invoice_catalog_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_type TEXT NOT NULL CHECK(item_type IN ('room', 'restaurant')),
+    name TEXT NOT NULL,
+    unit_price REAL NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+    updated_at DATETIME DEFAULT (datetime('now', 'localtime')),
+    UNIQUE(item_type, name COLLATE NOCASE)
+);
+
+CREATE TABLE IF NOT EXISTS invoice_bank_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bank_name TEXT NOT NULL,
+    account_name TEXT NOT NULL,
+    account_number TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+    updated_at DATETIME DEFAULT (datetime('now', 'localtime')),
+    UNIQUE(bank_name COLLATE NOCASE, account_number COLLATE NOCASE)
 );
 ```
 

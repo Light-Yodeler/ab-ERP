@@ -314,6 +314,98 @@ pub fn init_db_with_migration(db_path: &Path, auto_migrate: bool) -> Result<Conn
         CREATE TABLE IF NOT EXISTS certificate_sequences (
             year INTEGER PRIMARY KEY,
             last_seq INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS invoices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_no TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            invoice_type TEXT NOT NULL CHECK(invoice_type IN ('room', 'restaurant')),
+            bill_to TEXT NOT NULL,
+            bill_to_contact TEXT,
+            issue_date TEXT NOT NULL,
+            payment_due TEXT NOT NULL,
+            check_in_date TEXT,
+            check_out_date TEXT,
+            event_date TEXT,
+            discount_type TEXT NOT NULL DEFAULT 'none' CHECK(discount_type IN ('none', 'percent', 'amount')),
+            discount_value REAL NOT NULL DEFAULT 0,
+            discount_amount REAL NOT NULL DEFAULT 0,
+            tax_enabled INTEGER NOT NULL DEFAULT 0,
+            tax_rate REAL NOT NULL DEFAULT 10.0,
+            tax_amount REAL NOT NULL DEFAULT 0,
+            subtotal REAL NOT NULL DEFAULT 0,
+            total_amount REAL NOT NULL DEFAULT 0,
+            down_payment REAL NOT NULL DEFAULT 0,
+            balance_due REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid', 'dp', 'paid', 'void')),
+            notes TEXT,
+            bank_name TEXT NOT NULL DEFAULT 'Bank BRI',
+            bank_account_name TEXT NOT NULL DEFAULT 'Muhammad Syahid Rama',
+            bank_account_number TEXT NOT NULL DEFAULT '0191-0109-2262-508',
+            payment_note TEXT NOT NULL DEFAULT '',
+            issued_city TEXT NOT NULL DEFAULT 'Kuta',
+            signer_name TEXT NOT NULL DEFAULT 'Agus Sumardi Wijaya',
+            signer_title TEXT NOT NULL DEFAULT 'Manager',
+            signature_mode TEXT NOT NULL DEFAULT 'digital' CHECK(signature_mode IN ('digital', 'wet', 'none')),
+            created_by TEXT,
+            created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+            updated_at DATETIME DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inv_issue_date ON invoices(issue_date);
+        CREATE INDEX IF NOT EXISTS idx_inv_type ON invoices(invoice_type);
+        CREATE INDEX IF NOT EXISTS idx_inv_status ON invoices(status);
+        CREATE INDEX IF NOT EXISTS idx_inv_bill_to ON invoices(bill_to);
+
+        CREATE TABLE IF NOT EXISTS invoice_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            description TEXT NOT NULL,
+            qty REAL NOT NULL DEFAULT 1,
+            duration REAL,
+            unit_price REAL NOT NULL DEFAULT 0,
+            line_total REAL NOT NULL DEFAULT 0
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_inv_items_invoice ON invoice_items(invoice_id, sort_order);
+
+        CREATE TABLE IF NOT EXISTS invoice_sequences (
+            invoice_type TEXT NOT NULL,
+            year INTEGER NOT NULL,
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (invoice_type, year)
+        );
+
+        CREATE TABLE IF NOT EXISTS invoice_holds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            invoice_type TEXT NOT NULL CHECK(invoice_type IN ('room', 'restaurant')),
+            bill_to TEXT NOT NULL DEFAULT '',
+            total_amount REAL NOT NULL DEFAULT 0,
+            payload_json TEXT NOT NULL,
+            created_by TEXT,
+            updated_at DATETIME DEFAULT (datetime('now', 'localtime'))
+        );
+
+        CREATE TABLE IF NOT EXISTS invoice_catalog_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_type TEXT NOT NULL CHECK(item_type IN ('room', 'restaurant')),
+            name TEXT NOT NULL,
+            unit_price REAL NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+            updated_at DATETIME DEFAULT (datetime('now', 'localtime')),
+            UNIQUE(item_type, name COLLATE NOCASE)
+        );
+
+        CREATE TABLE IF NOT EXISTS invoice_bank_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            bank_name TEXT NOT NULL,
+            account_name TEXT NOT NULL,
+            account_number TEXT NOT NULL,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT (datetime('now', 'localtime')),
+            updated_at DATETIME DEFAULT (datetime('now', 'localtime')),
+            UNIQUE(bank_name COLLATE NOCASE, account_number COLLATE NOCASE)
         );",
     )
     .map_err(|e| format!("Gagal membuat skema database: {}", e))?;
@@ -416,6 +508,15 @@ pub fn init_db_with_migration(db_path: &Path, auto_migrate: bool) -> Result<Conn
         ("certShowSignature", "0"),
         ("certLogoFile", ""),
         ("certSignatureFile", ""),
+        ("invBankName", crate::invoice::DEFAULT_BANK_NAME),
+        ("invBankAccountName", crate::invoice::DEFAULT_BANK_ACCOUNT_NAME),
+        ("invBankAccountNumber", crate::invoice::DEFAULT_BANK_ACCOUNT_NUMBER),
+        ("invPaymentNote", crate::invoice::DEFAULT_PAYMENT_NOTE),
+        ("invDefaultTaxRate", "10"),
+        ("invIssuedCity", crate::invoice::DEFAULT_ISSUED_CITY),
+        ("invSignerName", crate::invoice::DEFAULT_SIGNER_NAME),
+        ("invSignerTitle", crate::invoice::DEFAULT_SIGNER_TITLE),
+        ("invSignatureMode", crate::invoice::DEFAULT_SIGNATURE_MODE),
     ];
 
     for (k, v) in default_settings.iter() {
@@ -434,10 +535,21 @@ pub fn init_db_with_migration(db_path: &Path, auto_migrate: bool) -> Result<Conn
         }
     }
 
+    // Migrate untouched legacy Indonesian default payment note to consistent English hospitality copy
+    let _ = conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'invPaymentNote' AND value = ?2",
+        params![
+            crate::invoice::DEFAULT_PAYMENT_NOTE,
+            "Pembayaran dapat dilakukan di tempat atau melalui transfer ke rekening bank berikut:",
+        ],
+    );
+
     // Seed default users (admin & staff)
     let _ = seed_default_users(&conn);
     // Seed initial hospitality departments and program types when empty
     let _ = seed_default_catalog(&conn);
+    // Seed default invoice bank account from settings when empty
+    let _ = seed_default_invoice_bank(&conn);
 
     Ok(conn)
 }
@@ -2640,6 +2752,1230 @@ pub fn delete_program_type(conn: &Connection, id: i64) -> Result<(), String> {
         .map_err(|e| format!("Gagal menghapus jenis program: {}", e))?;
     if affected == 0 {
         return Err("Jenis program tidak ditemukan.".to_string());
+    }
+    Ok(())
+}
+
+// ==========================================
+// Invoices (Room & Restaurant - FEAT-11)
+// ==========================================
+
+fn invoice_type_code(invoice_type: &str) -> &'static str {
+    if invoice_type == "room" {
+        "KMR"
+    } else {
+        "RST"
+    }
+}
+
+fn normalize_invoice_type_strict(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "room" => Ok("room"),
+        "restaurant" | "resto" => Ok("restaurant"),
+        _ => Err("Tipe invoice harus 'room' atau 'restaurant'.".to_string()),
+    }
+}
+
+fn parse_seq_and_year_from_invoice_no(invoice_no: &str, invoice_type: &str) -> Option<(u32, i32)> {
+    let expected_code = invoice_type_code(invoice_type);
+    let parts: Vec<&str> = invoice_no.trim().split('/').collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    if !parts[0].eq_ignore_ascii_case("INV") || !parts[1].eq_ignore_ascii_case(expected_code) {
+        return None;
+    }
+    let year = parts[3].parse::<i32>().ok()?;
+    let seq = parts[4].parse::<u32>().ok()?;
+    Some((seq, year))
+}
+
+fn format_invoice_no(invoice_type: &str, month: u32, year: i32, seq: u32) -> String {
+    format!(
+        "INV/{}/{}/{}/{:03}",
+        invoice_type_code(invoice_type),
+        crate::invoice::roman_month(month),
+        year,
+        seq
+    )
+}
+
+fn compute_next_invoice_sequence(
+    conn: &Connection,
+    invoice_type: &str,
+    year: i32,
+) -> Result<u32, String> {
+    let seq_table_val: u32 = conn
+        .query_row(
+            "SELECT last_seq FROM invoice_sequences WHERE invoice_type = ?1 AND year = ?2",
+            params![invoice_type, year],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
+
+    let pattern = format!("INV/{}/%/{}/%", invoice_type_code(invoice_type), year);
+    let mut stmt = conn
+        .prepare("SELECT invoice_no FROM invoices WHERE invoice_type = ?1 AND invoice_no LIKE ?2")
+        .map_err(|e| format!("Gagal membaca urutan nomor invoice: {}", e))?;
+    let rows = stmt
+        .query_map(params![invoice_type, pattern], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("Gagal memindai nomor invoice: {}", e))?;
+
+    let mut max_seq = seq_table_val;
+    for res in rows {
+        let no = res.map_err(|e| e.to_string())?;
+        if let Some((seq, yr)) = parse_seq_and_year_from_invoice_no(&no, invoice_type) {
+            if yr == year && seq > max_seq {
+                max_seq = seq;
+            }
+        }
+    }
+    max_seq
+        .checked_add(1)
+        .ok_or_else(|| "Urutan nomor invoice melampaui batas maksimum.".to_string())
+}
+
+fn upsert_invoice_sequence_high_water(
+    conn: &Connection,
+    invoice_type: &str,
+    year: i32,
+    seq: u32,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO invoice_sequences (invoice_type, year, last_seq) VALUES (?1, ?2, ?3)
+         ON CONFLICT(invoice_type, year) DO UPDATE SET last_seq = MAX(invoice_sequences.last_seq, excluded.last_seq)",
+        params![invoice_type, year, i64::from(seq)],
+    )
+    .map_err(|e| format!("Gagal memperbarui urutan nomor invoice: {}", e))?;
+    Ok(())
+}
+
+fn map_invoice_db_error(err: rusqlite::Error, invoice_no: &str, verb: &str) -> String {
+    let msg = err.to_string();
+    if msg.contains("UNIQUE") && msg.contains("invoice_no") {
+        format!(
+            "Nomor invoice '{}' sudah digunakan. Gunakan nomor lain atau klik tombol Otomatis.",
+            invoice_no
+        )
+    } else {
+        format!("Gagal {}: {}", verb, msg)
+    }
+}
+
+fn fetch_invoice_items(
+    conn: &Connection,
+    invoice_id: i64,
+) -> Result<Vec<crate::invoice::InvoiceItemRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, invoice_id, sort_order, description, qty, duration, unit_price, line_total
+             FROM invoice_items
+             WHERE invoice_id = ?1
+             ORDER BY sort_order ASC, id ASC",
+        )
+        .map_err(|e| format!("Gagal memuat rincian item invoice: {}", e))?;
+
+    let items = stmt
+        .query_map(params![invoice_id], |r| {
+            Ok(crate::invoice::InvoiceItemRow {
+                id: r.get(0)?,
+                invoice_id: r.get(1)?,
+                sort_order: r.get(2)?,
+                description: r.get(3)?,
+                qty: r.get(4)?,
+                duration: r.get(5)?,
+                unit_price: r.get(6)?,
+                line_total: r.get(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(items)
+}
+
+fn map_invoice_row_without_items(
+    row: &rusqlite::Row<'_>,
+) -> Result<crate::invoice::InvoiceRow, rusqlite::Error> {
+    Ok(crate::invoice::InvoiceRow {
+        id: row.get(0)?,
+        invoice_no: row.get(1)?,
+        invoice_type: row.get(2)?,
+        bill_to: row.get(3)?,
+        bill_to_contact: row.get(4)?,
+        issue_date: row.get(5)?,
+        payment_due: row.get(6)?,
+        check_in_date: row.get(7)?,
+        check_out_date: row.get(8)?,
+        event_date: row.get(9)?,
+        discount_type: row.get(10)?,
+        discount_value: row.get(11)?,
+        discount_amount: row.get(12)?,
+        tax_enabled: row.get::<_, i64>(13)? != 0,
+        tax_rate: row.get(14)?,
+        tax_amount: row.get(15)?,
+        subtotal: row.get(16)?,
+        total_amount: row.get(17)?,
+        down_payment: row.get(18)?,
+        balance_due: row.get(19)?,
+        status: row.get(20)?,
+        notes: row.get(21)?,
+        bank_name: row.get(22)?,
+        bank_account_name: row.get(23)?,
+        bank_account_number: row.get(24)?,
+        payment_note: row.get(25)?,
+        issued_city: row.get(26)?,
+        signer_name: row.get(27)?,
+        signer_title: row.get(28)?,
+        signature_mode: row.get(29)?,
+        created_by: row.get(30)?,
+        created_at: row.get(31)?,
+        updated_at: row.get(32)?,
+        items: Vec::new(),
+    })
+}
+
+/// Computes the next sequential invoice number `INV/{KMR|RST}/{ROMAN}/{YYYY}/{NNN}` for preview.
+pub fn get_next_invoice_number(
+    conn: &Connection,
+    invoice_type: &str,
+    year: i32,
+    month: u32,
+) -> Result<String, String> {
+    let norm_type = normalize_invoice_type_strict(invoice_type)?;
+    let next_seq = compute_next_invoice_sequence(conn, norm_type, year)?;
+    Ok(format_invoice_no(norm_type, month, year, next_seq))
+}
+
+/// Fetches a single persisted invoice along with its ordered line items.
+pub fn get_invoice_by_id(conn: &Connection, id: i64) -> Result<crate::invoice::InvoiceRow, String> {
+    let mut row = conn
+        .query_row(
+            "SELECT id, invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
+                    check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
+                    tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+                    status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
+                    issued_city, signer_name, signer_title, signature_mode,
+                    created_by, created_at, updated_at
+             FROM invoices WHERE id = ?1",
+            params![id],
+            map_invoice_row_without_items,
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => "Data invoice tidak ditemukan.".to_string(),
+            other => format!("Gagal membaca data invoice: {}", other),
+        })?;
+    row.items = fetch_invoice_items(conn, id)?;
+    Ok(row)
+}
+
+fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+/// Creates and persists a new Room or Restaurant invoice atomically.
+pub fn create_invoice(
+    conn: &Connection,
+    input: &crate::invoice::InvoiceInput,
+    created_by: Option<&str>,
+) -> Result<crate::invoice::InvoiceRow, String> {
+    let computed = crate::invoice::compute_invoice_totals(input)?;
+    let settings = get_settings(conn)?;
+    let default_sig_mode = settings
+        .get("invSignatureMode")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::invoice::DEFAULT_SIGNATURE_MODE);
+    let sig_mode = if input
+        .signature_mode
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+    {
+        computed.signature_mode.clone()
+    } else {
+        crate::invoice::normalize_signature_mode(None, default_sig_mode)?
+    };
+
+    let issue_date = chrono::NaiveDate::parse_from_str(&computed.issue_date, "%Y-%m-%d")
+        .map_err(|_| "Tanggal terbit harus berformat YYYY-MM-DD.".to_string())?;
+    let issue_year = chrono::Datelike::year(&issue_date);
+    let issue_month = chrono::Datelike::month(&issue_date);
+
+    let default_bank = get_default_invoice_bank_row(conn);
+    let bank_name = non_empty_trimmed(input.bank_name.as_deref())
+        .or_else(|| default_bank.as_ref().map(|b| b.bank_name.clone()))
+        .or_else(|| {
+            settings
+                .get("invBankName")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| crate::invoice::DEFAULT_BANK_NAME.to_string());
+    let bank_account_name = non_empty_trimmed(input.bank_account_name.as_deref())
+        .or_else(|| default_bank.as_ref().map(|b| b.account_name.clone()))
+        .or_else(|| {
+            settings
+                .get("invBankAccountName")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| crate::invoice::DEFAULT_BANK_ACCOUNT_NAME.to_string());
+    let bank_account_number = non_empty_trimmed(input.bank_account_number.as_deref())
+        .or_else(|| default_bank.as_ref().map(|b| b.account_number.clone()))
+        .or_else(|| {
+            settings
+                .get("invBankAccountNumber")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| crate::invoice::DEFAULT_BANK_ACCOUNT_NUMBER.to_string());
+    let payment_note = settings
+        .get("invPaymentNote")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::invoice::DEFAULT_PAYMENT_NOTE.to_string());
+    let issued_city = non_empty_trimmed(input.issued_city.as_deref()).unwrap_or_else(|| {
+        settings
+            .get("invIssuedCity")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::invoice::DEFAULT_ISSUED_CITY.to_string())
+    });
+    let signer_name = non_empty_trimmed(input.signer_name.as_deref()).unwrap_or_else(|| {
+        settings
+            .get("invSignerName")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::invoice::DEFAULT_SIGNER_NAME.to_string())
+    });
+    let signer_title = non_empty_trimmed(input.signer_title.as_deref()).unwrap_or_else(|| {
+        settings
+            .get("invSignerTitle")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| crate::invoice::DEFAULT_SIGNER_TITLE.to_string())
+    });
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Gagal memulai transaksi invoice: {}", e))?;
+
+    let invoice_no = match non_empty_trimmed(input.invoice_no.as_deref()) {
+        Some(manual) => {
+            if let Some((seq, yr)) =
+                parse_seq_and_year_from_invoice_no(&manual, &computed.invoice_type)
+            {
+                if (1900..=9999).contains(&yr) {
+                    upsert_invoice_sequence_high_water(&tx, &computed.invoice_type, yr, seq)?;
+                }
+            }
+            manual
+        }
+        None => {
+            let next_seq =
+                compute_next_invoice_sequence(&tx, &computed.invoice_type, issue_year)?;
+            upsert_invoice_sequence_high_water(&tx, &computed.invoice_type, issue_year, next_seq)?;
+            format_invoice_no(&computed.invoice_type, issue_month, issue_year, next_seq)
+        }
+    };
+
+    let creator = non_empty_trimmed(created_by);
+    tx.execute(
+        "INSERT INTO invoices
+         (invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
+          check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
+          tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+          status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
+          issued_city, signer_name, signer_title, signature_mode, created_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+        params![
+            invoice_no,
+            computed.invoice_type,
+            computed.bill_to,
+            computed.bill_to_contact,
+            computed.issue_date,
+            computed.payment_due,
+            computed.check_in_date,
+            computed.check_out_date,
+            computed.event_date,
+            computed.discount_type,
+            computed.discount_value,
+            computed.discount_amount,
+            if computed.tax_enabled { 1_i64 } else { 0_i64 },
+            computed.tax_rate,
+            computed.tax_amount,
+            computed.subtotal,
+            computed.total_amount,
+            computed.down_payment,
+            computed.balance_due,
+            computed.status,
+            computed.notes,
+            bank_name,
+            bank_account_name,
+            bank_account_number,
+            payment_note,
+            issued_city,
+            signer_name,
+            signer_title,
+            sig_mode,
+            creator,
+        ],
+    )
+    .map_err(|e| map_invoice_db_error(e, &invoice_no, "menyimpan invoice"))?;
+
+    let invoice_id = tx.last_insert_rowid();
+    for item in &computed.items {
+        tx.execute(
+            "INSERT INTO invoice_items (invoice_id, sort_order, description, qty, duration, unit_price, line_total)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                invoice_id,
+                item.sort_order,
+                item.description,
+                item.qty,
+                item.duration,
+                item.unit_price,
+                item.line_total,
+            ],
+        )
+        .map_err(|e| format!("Gagal menyimpan item invoice: {}", e))?;
+    }
+
+    tx.commit()
+        .map_err(|e| format!("Gagal mengesahkan transaksi invoice: {}", e))?;
+
+    get_invoice_by_id(conn, invoice_id)
+}
+
+/// Updates an active saved invoice while locking `invoice_no` and `invoice_type`.
+pub fn update_invoice(
+    conn: &Connection,
+    id: i64,
+    input: &crate::invoice::InvoiceInput,
+) -> Result<crate::invoice::InvoiceRow, String> {
+    let existing = get_invoice_by_id(conn, id)?;
+    if existing.status == "void" {
+        return Err(
+            "Invoice berstatus VOID tidak dapat diedit. Aktifkan kembali terlebih dahulu oleh Admin."
+                .to_string(),
+        );
+    }
+
+    let req_type = normalize_invoice_type_strict(&input.invoice_type)?;
+    if req_type != existing.invoice_type {
+        return Err(
+            "Tipe invoice sudah terkunci setelah disimpan. Gunakan Duplikat jika ingin membuat tipe berbeda."
+                .to_string(),
+        );
+    }
+
+    if let Some(raw_no) = input.invoice_no.as_deref() {
+        let trimmed = raw_no.trim();
+        if trimmed.is_empty() || !trimmed.eq_ignore_ascii_case(&existing.invoice_no) {
+            return Err(format!(
+                "Nomor invoice '{}' sudah terkunci setelah disimpan dan tidak dapat diubah.",
+                existing.invoice_no
+            ));
+        }
+    }
+
+    let computed = crate::invoice::compute_invoice_totals(input)?;
+    let sig_mode = crate::invoice::normalize_signature_mode(
+        input.signature_mode.as_deref(),
+        &existing.signature_mode,
+    )?;
+    let bank_name = non_empty_trimmed(input.bank_name.as_deref()).unwrap_or(existing.bank_name);
+    let bank_account_name =
+        non_empty_trimmed(input.bank_account_name.as_deref()).unwrap_or(existing.bank_account_name);
+    let bank_account_number = non_empty_trimmed(input.bank_account_number.as_deref())
+        .unwrap_or(existing.bank_account_number);
+    let issued_city =
+        non_empty_trimmed(input.issued_city.as_deref()).unwrap_or(existing.issued_city);
+    let signer_name =
+        non_empty_trimmed(input.signer_name.as_deref()).unwrap_or(existing.signer_name);
+    let signer_title =
+        non_empty_trimmed(input.signer_title.as_deref()).unwrap_or(existing.signer_title);
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Gagal memulai pembaruan invoice: {}", e))?;
+
+    tx.execute(
+        "UPDATE invoices
+         SET bill_to = ?1,
+             bill_to_contact = ?2,
+             issue_date = ?3,
+             payment_due = ?4,
+             check_in_date = ?5,
+             check_out_date = ?6,
+             event_date = ?7,
+             discount_type = ?8,
+             discount_value = ?9,
+             discount_amount = ?10,
+             tax_enabled = ?11,
+             tax_rate = ?12,
+             tax_amount = ?13,
+             subtotal = ?14,
+             total_amount = ?15,
+             down_payment = ?16,
+             balance_due = ?17,
+             status = ?18,
+             notes = ?19,
+             bank_name = ?20,
+             bank_account_name = ?21,
+             bank_account_number = ?22,
+             issued_city = ?23,
+             signer_name = ?24,
+             signer_title = ?25,
+             signature_mode = ?26,
+             updated_at = datetime('now', 'localtime')
+         WHERE id = ?27",
+        params![
+            computed.bill_to,
+            computed.bill_to_contact,
+            computed.issue_date,
+            computed.payment_due,
+            computed.check_in_date,
+            computed.check_out_date,
+            computed.event_date,
+            computed.discount_type,
+            computed.discount_value,
+            computed.discount_amount,
+            if computed.tax_enabled { 1_i64 } else { 0_i64 },
+            computed.tax_rate,
+            computed.tax_amount,
+            computed.subtotal,
+            computed.total_amount,
+            computed.down_payment,
+            computed.balance_due,
+            computed.status,
+            computed.notes,
+            bank_name,
+            bank_account_name,
+            bank_account_number,
+            issued_city,
+            signer_name,
+            signer_title,
+            sig_mode,
+            id,
+        ],
+    )
+    .map_err(|e| format!("Gagal memperbarui invoice: {}", e))?;
+
+    tx.execute("DELETE FROM invoice_items WHERE invoice_id = ?1", params![id])
+        .map_err(|e| format!("Gagal mengganti daftar item invoice: {}", e))?;
+
+    for item in &computed.items {
+        tx.execute(
+            "INSERT INTO invoice_items (invoice_id, sort_order, description, qty, duration, unit_price, line_total)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                item.sort_order,
+                item.description,
+                item.qty,
+                item.duration,
+                item.unit_price,
+                item.line_total,
+            ],
+        )
+        .map_err(|e| format!("Gagal menyimpan item invoice baru: {}", e))?;
+    }
+
+    tx.commit()
+        .map_err(|e| format!("Gagal mengesahkan pembaruan invoice: {}", e))?;
+
+    get_invoice_by_id(conn, id)
+}
+
+/// Voids (`"void"`) or reactivates (`"activate"`) an invoice based on its payment balance.
+pub fn set_invoice_status(
+    conn: &Connection,
+    id: i64,
+    action: &str,
+) -> Result<crate::invoice::InvoiceRow, String> {
+    let existing = get_invoice_by_id(conn, id)?;
+    let next_status = match action.trim().to_ascii_lowercase().as_str() {
+        "void" => "void",
+        "activate" | "active" => {
+            if existing.total_amount > 0.0 && existing.balance_due <= 0.0 {
+                "paid"
+            } else if existing.down_payment > 0.0 {
+                "dp"
+            } else {
+                "unpaid"
+            }
+        }
+        _ => return Err("Aksi status invoice harus 'void' atau 'activate'.".to_string()),
+    };
+
+    conn.execute(
+        "UPDATE invoices SET status = ?1, updated_at = datetime('now', 'localtime') WHERE id = ?2",
+        params![next_status, id],
+    )
+    .map_err(|e| format!("Gagal mengubah status invoice: {}", e))?;
+
+    get_invoice_by_id(conn, id)
+}
+
+/// Permanently deletes an invoice and cascades to `invoice_items` without resetting sequence.
+pub fn delete_invoice(conn: &Connection, id: i64) -> Result<(), String> {
+    let affected = conn
+        .execute("DELETE FROM invoices WHERE id = ?1", params![id])
+        .map_err(|e| format!("Gagal menghapus invoice: {}", e))?;
+    if affected == 0 {
+        return Err("Data invoice tidak ditemukan.".to_string());
+    }
+    Ok(())
+}
+
+/// Queries persisted invoices with type, status, year, search filters, status summaries, and pagination.
+pub fn get_paginated_invoices(
+    conn: &Connection,
+    invoice_type: Option<&str>,
+    status: Option<&str>,
+    year: Option<&str>,
+    search: Option<&str>,
+    page: usize,
+    page_size: usize,
+) -> Result<crate::invoice::PaginatedInvoices, String> {
+    let requested_page = if page == 0 { 1 } else { page };
+    let size = if page_size == 0 { 25 } else { page_size.clamp(1, 100) };
+
+    let mut where_clauses: Vec<String> = Vec::new();
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+
+    if let Some(t) = invoice_type.map(str::trim) {
+        if !t.is_empty() && t != "all" {
+            let norm = normalize_invoice_type_strict(t)?;
+            where_clauses.push(format!("invoice_type = ?{}", params_vec.len() + 1));
+            params_vec.push(Box::new(norm.to_string()));
+        }
+    }
+
+    if let Some(st) = status.map(str::trim) {
+        if !st.is_empty() && st != "all" {
+            where_clauses.push(format!("status = ?{}", params_vec.len() + 1));
+            params_vec.push(Box::new(st.to_ascii_lowercase()));
+        }
+    }
+
+    if let Some(y) = year.map(str::trim) {
+        if !y.is_empty() && y != "all" {
+            where_clauses.push(format!("substr(issue_date, 1, 4) = ?{}", params_vec.len() + 1));
+            params_vec.push(Box::new(y.to_string()));
+        }
+    }
+
+    if let Some(s) = search.map(str::trim) {
+        if !s.is_empty() {
+            let idx = params_vec.len() + 1;
+            where_clauses.push(format!(
+                "(invoice_no LIKE ?{0} OR bill_to LIKE ?{0} OR COALESCE(bill_to_contact, '') LIKE ?{0} OR COALESCE(notes, '') LIKE ?{0})",
+                idx
+            ));
+            params_vec.push(Box::new(format!("%{}%", s)));
+        }
+    }
+
+    let where_str = if where_clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", where_clauses.join(" AND "))
+    };
+
+    let count_sql = format!(
+        "SELECT COUNT(*),
+                COALESCE(SUM(CASE WHEN status = 'unpaid' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status = 'dp' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END), 0)
+         FROM invoices {}",
+        where_str
+    );
+
+    let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
+    let (total_count, unpaid_count, dp_count, paid_count, void_count): (i64, i64, i64, i64, i64) =
+        conn.query_row(&count_sql, params_refs.as_slice(), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+        })
+        .map_err(|e| format!("Gagal menghitung riwayat invoice: {}", e))?;
+
+    let total_pages = if total_count == 0 {
+        1
+    } else {
+        ((total_count as usize) + size - 1) / size
+    };
+    let p = requested_page.min(total_pages);
+    let offset = (p - 1) * size;
+
+    let limit_idx = params_vec.len() + 1;
+    let offset_idx = params_vec.len() + 2;
+    let items_sql = format!(
+        "SELECT id, invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
+                check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
+                tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+                status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
+                issued_city, signer_name, signer_title, signature_mode,
+                created_by, created_at, updated_at
+         FROM invoices {}
+         ORDER BY issue_date DESC, id DESC
+         LIMIT ?{} OFFSET ?{}",
+        where_str, limit_idx, offset_idx
+    );
+
+    let mut query_params: Vec<Box<dyn rusqlite::ToSql>> = params_vec;
+    query_params.push(Box::new(size as i64));
+    query_params.push(Box::new(offset as i64));
+    let query_refs: Vec<&dyn rusqlite::ToSql> = query_params.iter().map(|b| b.as_ref()).collect();
+
+    let mut stmt = conn
+        .prepare(&items_sql)
+        .map_err(|e| format!("Gagal mempersiapkan query invoice: {}", e))?;
+    let mut rows = stmt
+        .query_map(query_refs.as_slice(), map_invoice_row_without_items)
+        .map_err(|e| format!("Gagal membaca daftar invoice: {}", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    if !rows.is_empty() {
+        let mut by_invoice_id: HashMap<i64, Vec<crate::invoice::InvoiceItemRow>> = HashMap::new();
+        let placeholders: Vec<String> = (1..=rows.len()).map(|i| format!("?{}", i)).collect();
+        let batch_sql = format!(
+            "SELECT id, invoice_id, sort_order, description, qty, duration, unit_price, line_total
+             FROM invoice_items
+             WHERE invoice_id IN ({})
+             ORDER BY invoice_id ASC, sort_order ASC, id ASC",
+            placeholders.join(", ")
+        );
+        let id_params: Vec<Box<dyn rusqlite::ToSql>> =
+            rows.iter().map(|r| Box::new(r.id) as Box<dyn rusqlite::ToSql>).collect();
+        let id_refs: Vec<&dyn rusqlite::ToSql> = id_params.iter().map(|b| b.as_ref()).collect();
+        let mut item_stmt = conn
+            .prepare(&batch_sql)
+            .map_err(|e| format!("Gagal membaca detail item invoice: {}", e))?;
+        let item_rows = item_stmt
+            .query_map(id_refs.as_slice(), |r| {
+                Ok(crate::invoice::InvoiceItemRow {
+                    id: r.get(0)?,
+                    invoice_id: r.get(1)?,
+                    sort_order: r.get(2)?,
+                    description: r.get(3)?,
+                    qty: r.get(4)?,
+                    duration: r.get(5)?,
+                    unit_price: r.get(6)?,
+                    line_total: r.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        for item_res in item_rows {
+            let item = item_res.map_err(|e| e.to_string())?;
+            by_invoice_id.entry(item.invoice_id).or_default().push(item);
+        }
+
+        for row in &mut rows {
+            if let Some(items) = by_invoice_id.remove(&row.id) {
+                row.items = items;
+            }
+        }
+    }
+
+    Ok(crate::invoice::PaginatedInvoices {
+        items: rows,
+        total_count: total_count as usize,
+        unpaid_count: unpaid_count as usize,
+        dp_count: dp_count as usize,
+        paid_count: paid_count as usize,
+        void_count: void_count as usize,
+        page: p,
+        page_size: size,
+        total_pages,
+    })
+}
+
+/// Lists distinct issuance years (`YYYY`) present in `invoices` descending.
+pub fn get_invoice_years(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT substr(issue_date, 1, 4) AS yr
+             FROM invoices
+             WHERE length(issue_date) >= 4
+             ORDER BY yr DESC",
+        )
+        .map_err(|e| format!("Gagal mengambil daftar tahun invoice: {}", e))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut years = Vec::new();
+    for r in rows {
+        let y = r.map_err(|e| e.to_string())?;
+        if !y.is_empty() {
+            years.push(y);
+        }
+    }
+    Ok(years)
+}
+
+fn seed_default_invoice_bank(conn: &Connection) -> Result<(), String> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM invoice_bank_accounts", [], |r| r.get(0))
+        .unwrap_or(0);
+    if count > 0 {
+        return Ok(());
+    }
+    let settings = get_settings(conn).unwrap_or_default();
+    let bank_name = settings
+        .get("invBankName")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::invoice::DEFAULT_BANK_NAME.to_string());
+    let account_name = settings
+        .get("invBankAccountName")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::invoice::DEFAULT_BANK_ACCOUNT_NAME.to_string());
+    let account_number = settings
+        .get("invBankAccountNumber")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::invoice::DEFAULT_BANK_ACCOUNT_NUMBER.to_string());
+    conn.execute(
+        "INSERT OR IGNORE INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default)
+         VALUES (?1, ?2, ?3, 1)",
+        params![bank_name, account_name, account_number],
+    )
+    .map_err(|e| format!("Gagal menginisialisasi rekening bank default: {}", e))?;
+    Ok(())
+}
+
+fn get_default_invoice_bank_row(conn: &Connection) -> Option<crate::invoice::InvoiceBankAccountRow> {
+    conn.query_row(
+        "SELECT id, bank_name, account_name, account_number, is_default, updated_at
+         FROM invoice_bank_accounts
+         ORDER BY is_default DESC, id ASC
+         LIMIT 1",
+        [],
+        |r| {
+            Ok(crate::invoice::InvoiceBankAccountRow {
+                id: r.get(0)?,
+                bank_name: r.get(1)?,
+                account_name: r.get(2)?,
+                account_number: r.get(3)?,
+                is_default: r.get::<_, i64>(4)? != 0,
+                updated_at: r.get(5)?,
+            })
+        },
+    )
+    .ok()
+}
+
+fn sync_bank_row_to_settings(
+    conn: &Connection,
+    bank_name: &str,
+    account_name: &str,
+    account_number: &str,
+) -> Result<(), String> {
+    let mut updates = HashMap::new();
+    updates.insert("invBankName".to_string(), bank_name.to_string());
+    updates.insert("invBankAccountName".to_string(), account_name.to_string());
+    updates.insert("invBankAccountNumber".to_string(), account_number.to_string());
+    update_settings(conn, &updates)
+}
+
+/// Synchronizes the default bank fields from Settings into `invoice_bank_accounts`.
+pub fn upsert_default_invoice_bank_from_settings(
+    conn: &Connection,
+    bank_name: &str,
+    account_name: &str,
+    account_number: &str,
+) -> Result<(), String> {
+    if let Some(existing_default) = get_default_invoice_bank_row(conn) {
+        let _ = conn.execute("UPDATE invoice_bank_accounts SET is_default = 0", []);
+        conn.execute(
+            "UPDATE invoice_bank_accounts
+             SET bank_name = ?1, account_name = ?2, account_number = ?3, is_default = 1,
+                 updated_at = datetime('now', 'localtime')
+             WHERE id = ?4",
+            params![bank_name, account_name, account_number, existing_default.id],
+        )
+        .map_err(|e| format!("Gagal menyinkronkan rekening bank utama: {}", e))?;
+    } else {
+        conn.execute(
+            "INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default)
+             VALUES (?1, ?2, ?3, 1)",
+            params![bank_name, account_name, account_number],
+        )
+        .map_err(|e| format!("Gagal menyimpan rekening bank utama: {}", e))?;
+    }
+    Ok(())
+}
+
+/// Lists saved invoice holds newest first.
+pub fn get_invoice_holds(conn: &Connection) -> Result<Vec<crate::invoice::InvoiceHoldRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, invoice_type, bill_to, total_amount, payload_json, created_by, updated_at
+             FROM invoice_holds
+             ORDER BY updated_at DESC, id DESC",
+        )
+        .map_err(|e| format!("Gagal memuat daftar invoice hold: {}", e))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(crate::invoice::InvoiceHoldRow {
+                id: r.get(0)?,
+                invoice_type: r.get(1)?,
+                bill_to: r.get(2)?,
+                total_amount: r.get(3)?,
+                payload_json: r.get(4)?,
+                created_by: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Inserts or updates a held draft invoice in `invoice_holds`.
+pub fn save_invoice_hold(
+    conn: &Connection,
+    input: &crate::invoice::InvoiceHoldInput,
+    created_by: Option<&str>,
+) -> Result<crate::invoice::InvoiceHoldRow, String> {
+    let inv_type = normalize_invoice_type_strict(&input.invoice_type)?;
+    let bill_to = input.bill_to.trim().to_string();
+    let payload_json = input.payload_json.trim();
+    if payload_json.is_empty() {
+        return Err("Data draf hold tidak boleh kosong.".to_string());
+    }
+    let total_amount = if input.total_amount.is_finite() && input.total_amount >= 0.0 {
+        input.total_amount.round()
+    } else {
+        0.0
+    };
+    let creator = non_empty_trimmed(created_by);
+
+    let target_id = if let Some(id) = input.id {
+        let updated = conn
+            .execute(
+                "UPDATE invoice_holds
+                 SET invoice_type = ?1, bill_to = ?2, total_amount = ?3, payload_json = ?4,
+                     updated_at = datetime('now', 'localtime')
+                 WHERE id = ?5",
+                params![inv_type, bill_to, total_amount, payload_json, id],
+            )
+            .map_err(|e| format!("Gagal memperbarui invoice hold: {}", e))?;
+        if updated == 0 {
+            conn.execute(
+                "INSERT INTO invoice_holds (invoice_type, bill_to, total_amount, payload_json, created_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![inv_type, bill_to, total_amount, payload_json, creator],
+            )
+            .map_err(|e| format!("Gagal menyimpan invoice hold: {}", e))?;
+            conn.last_insert_rowid()
+        } else {
+            id
+        }
+    } else {
+        conn.execute(
+            "INSERT INTO invoice_holds (invoice_type, bill_to, total_amount, payload_json, created_by)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![inv_type, bill_to, total_amount, payload_json, creator],
+        )
+        .map_err(|e| format!("Gagal menyimpan invoice hold: {}", e))?;
+        conn.last_insert_rowid()
+    };
+
+    conn.query_row(
+        "SELECT id, invoice_type, bill_to, total_amount, payload_json, created_by, updated_at
+         FROM invoice_holds WHERE id = ?1",
+        params![target_id],
+        |r| {
+            Ok(crate::invoice::InvoiceHoldRow {
+                id: r.get(0)?,
+                invoice_type: r.get(1)?,
+                bill_to: r.get(2)?,
+                total_amount: r.get(3)?,
+                payload_json: r.get(4)?,
+                created_by: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        },
+    )
+    .map_err(|e| format!("Gagal membaca ulang invoice hold: {}", e))
+}
+
+/// Removes a held invoice row by id.
+pub fn delete_invoice_hold(conn: &Connection, id: i64) -> Result<(), String> {
+    let affected = conn
+        .execute("DELETE FROM invoice_holds WHERE id = ?1", params![id])
+        .map_err(|e| format!("Gagal menghapus invoice hold: {}", e))?;
+    if affected == 0 {
+        return Err("Data invoice hold tidak ditemukan.".to_string());
+    }
+    Ok(())
+}
+
+/// Lists saved room and restaurant catalog items sorted by type and name.
+pub fn get_invoice_catalog_items(
+    conn: &Connection,
+    item_type: Option<&str>,
+) -> Result<Vec<crate::invoice::InvoiceCatalogItemRow>, String> {
+    let filter = match item_type.map(str::trim) {
+        Some(t) if !t.is_empty() && t != "all" => Some(normalize_invoice_type_strict(t)?.to_string()),
+        _ => None,
+    };
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<crate::invoice::InvoiceCatalogItemRow> {
+        Ok(crate::invoice::InvoiceCatalogItemRow {
+            id: r.get(0)?,
+            item_type: r.get(1)?,
+            name: r.get(2)?,
+            unit_price: r.get(3)?,
+            updated_at: r.get(4)?,
+        })
+    };
+    if let Some(t) = filter {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, item_type, name, unit_price, updated_at
+                 FROM invoice_catalog_items
+                 WHERE item_type = ?1
+                 ORDER BY name ASC",
+            )
+            .map_err(|e| format!("Gagal memuat katalog item: {}", e))?;
+        let rows = stmt.query_map(params![t], map_row).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, item_type, name, unit_price, updated_at
+                 FROM invoice_catalog_items
+                 ORDER BY item_type ASC, name ASC",
+            )
+            .map_err(|e| format!("Gagal memuat katalog item: {}", e))?;
+        let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+}
+
+/// Creates or updates a catalog item for room or restaurant invoices.
+pub fn save_invoice_catalog_item(
+    conn: &Connection,
+    input: &crate::invoice::InvoiceCatalogItemInput,
+) -> Result<crate::invoice::InvoiceCatalogItemRow, String> {
+    let item_type = normalize_invoice_type_strict(&input.item_type)?;
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err("Nama item katalog tidak boleh kosong.".to_string());
+    }
+    if !input.unit_price.is_finite() || input.unit_price < 0.0 {
+        return Err("Harga satuan item katalog tidak boleh negatif.".to_string());
+    }
+    let price = input.unit_price.round();
+
+    let target_id = if let Some(id) = input.id {
+        let affected = conn
+            .execute(
+                "UPDATE invoice_catalog_items
+                 SET item_type = ?1, name = ?2, unit_price = ?3, updated_at = datetime('now', 'localtime')
+                 WHERE id = ?4",
+                params![item_type, name, price, id],
+            )
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("UNIQUE") {
+                    format!("Item '{}' untuk tipe tersebut sudah ada di katalog.", name)
+                } else {
+                    format!("Gagal memperbarui item katalog: {}", msg)
+                }
+            })?;
+        if affected == 0 {
+            return Err("Item katalog yang akan diubah tidak ditemukan.".to_string());
+        }
+        id
+    } else {
+        conn.execute(
+            "INSERT INTO invoice_catalog_items (item_type, name, unit_price)
+             VALUES (?1, ?2, ?3)",
+            params![item_type, name, price],
+        )
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("UNIQUE") {
+                format!("Item '{}' untuk tipe tersebut sudah ada di katalog.", name)
+            } else {
+                format!("Gagal menyimpan item katalog: {}", msg)
+            }
+        })?;
+        conn.last_insert_rowid()
+    };
+
+    conn.query_row(
+        "SELECT id, item_type, name, unit_price, updated_at FROM invoice_catalog_items WHERE id = ?1",
+        params![target_id],
+        |r| {
+            Ok(crate::invoice::InvoiceCatalogItemRow {
+                id: r.get(0)?,
+                item_type: r.get(1)?,
+                name: r.get(2)?,
+                unit_price: r.get(3)?,
+                updated_at: r.get(4)?,
+            })
+        },
+    )
+    .map_err(|e| format!("Gagal membaca item katalog: {}", e))
+}
+
+/// Deletes a catalog item by id.
+pub fn delete_invoice_catalog_item(conn: &Connection, id: i64) -> Result<(), String> {
+    let affected = conn
+        .execute("DELETE FROM invoice_catalog_items WHERE id = ?1", params![id])
+        .map_err(|e| format!("Gagal menghapus item katalog: {}", e))?;
+    if affected == 0 {
+        return Err("Item katalog tidak ditemukan.".to_string());
+    }
+    Ok(())
+}
+
+/// Lists saved bank accounts for invoice payment details, default account first.
+pub fn get_invoice_bank_accounts(
+    conn: &Connection,
+) -> Result<Vec<crate::invoice::InvoiceBankAccountRow>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, bank_name, account_name, account_number, is_default, updated_at
+             FROM invoice_bank_accounts
+             ORDER BY is_default DESC, bank_name ASC, id ASC",
+        )
+        .map_err(|e| format!("Gagal memuat daftar rekening bank: {}", e))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(crate::invoice::InvoiceBankAccountRow {
+                id: r.get(0)?,
+                bank_name: r.get(1)?,
+                account_name: r.get(2)?,
+                account_number: r.get(3)?,
+                is_default: r.get::<_, i64>(4)? != 0,
+                updated_at: r.get(5)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Creates or updates a bank account option in `invoice_bank_accounts`.
+pub fn save_invoice_bank_account(
+    conn: &Connection,
+    input: &crate::invoice::InvoiceBankAccountInput,
+) -> Result<crate::invoice::InvoiceBankAccountRow, String> {
+    let bank_name = input.bank_name.trim();
+    let account_name = input.account_name.trim();
+    let account_number = input.account_number.trim();
+    if bank_name.is_empty() || account_name.is_empty() || account_number.is_empty() {
+        return Err("Nama bank, atas nama, dan nomor rekening tidak boleh kosong.".to_string());
+    }
+
+    let total_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM invoice_bank_accounts", [], |r| r.get(0))
+        .unwrap_or(0);
+    let make_default = input.is_default || total_rows == 0;
+
+    if make_default {
+        conn.execute("UPDATE invoice_bank_accounts SET is_default = 0", [])
+            .map_err(|e| format!("Gagal mengatur status rekening utama: {}", e))?;
+    }
+
+    let target_id = if let Some(id) = input.id {
+        let affected = conn
+            .execute(
+                "UPDATE invoice_bank_accounts
+                 SET bank_name = ?1, account_name = ?2, account_number = ?3, is_default = ?4,
+                     updated_at = datetime('now', 'localtime')
+                 WHERE id = ?5",
+                params![bank_name, account_name, account_number, if make_default { 1_i64 } else { 0_i64 }, id],
+            )
+            .map_err(|e| {
+                let msg = e.to_string();
+                if msg.contains("UNIQUE") {
+                    format!("Rekening {} ({}) sudah terdaftar.", bank_name, account_number)
+                } else {
+                    format!("Gagal memperbarui rekening bank: {}", msg)
+                }
+            })?;
+        if affected == 0 {
+            return Err("Rekening bank yang akan diubah tidak ditemukan.".to_string());
+        }
+        id
+    } else {
+        conn.execute(
+            "INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![bank_name, account_name, account_number, if make_default { 1_i64 } else { 0_i64 }],
+        )
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("UNIQUE") {
+                format!("Rekening {} ({}) sudah terdaftar.", bank_name, account_number)
+            } else {
+                format!("Gagal menyimpan rekening bank: {}", msg)
+            }
+        })?;
+        conn.last_insert_rowid()
+    };
+
+    if make_default {
+        let _ = sync_bank_row_to_settings(conn, bank_name, account_name, account_number);
+    }
+
+    conn.query_row(
+        "SELECT id, bank_name, account_name, account_number, is_default, updated_at
+         FROM invoice_bank_accounts WHERE id = ?1",
+        params![target_id],
+        |r| {
+            Ok(crate::invoice::InvoiceBankAccountRow {
+                id: r.get(0)?,
+                bank_name: r.get(1)?,
+                account_name: r.get(2)?,
+                account_number: r.get(3)?,
+                is_default: r.get::<_, i64>(4)? != 0,
+                updated_at: r.get(5)?,
+            })
+        },
+    )
+    .map_err(|e| format!("Gagal membaca rekening bank: {}", e))
+}
+
+/// Deletes a bank account; if it was default and others remain, promotes the first remaining row.
+pub fn delete_invoice_bank_account(conn: &Connection, id: i64) -> Result<(), String> {
+    let was_default: bool = conn
+        .query_row(
+            "SELECT is_default FROM invoice_bank_accounts WHERE id = ?1",
+            params![id],
+            |r| Ok(r.get::<_, i64>(0)? != 0),
+        )
+        .map_err(|_| "Rekening bank tidak ditemukan.".to_string())?;
+
+    conn.execute("DELETE FROM invoice_bank_accounts WHERE id = ?1", params![id])
+        .map_err(|e| format!("Gagal menghapus rekening bank: {}", e))?;
+
+    if was_default {
+        if let Some(next_row) = get_default_invoice_bank_row(conn) {
+            let _ = conn.execute(
+                "UPDATE invoice_bank_accounts SET is_default = 1 WHERE id = ?1",
+                params![next_row.id],
+            );
+            let _ = sync_bank_row_to_settings(
+                conn,
+                &next_row.bank_name,
+                &next_row.account_name,
+                &next_row.account_number,
+            );
+        }
     }
     Ok(())
 }

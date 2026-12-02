@@ -8,6 +8,30 @@ Kategori yang dipakai: `Added` (fitur baru), `Changed` (perilaku berubah), `Fixe
 
 ## [Unreleased]
 
+### Added
+* **Fitur Hold Invoice & Perlindungan Draf Auto-Save (`FEAT-11`)** (`src-tauri/src/db.rs`, `src-tauri/src/commands.rs`, `src/index.html`, `src/app.js`, `src/style.css`): Menambahkan tabel `invoice_holds` beserta tombol **Tahan (Hold)** dan panel antrean Hold untuk melanjutkan atau menghapus tagihan tertahan, serta auto-save draf per akun ke `localStorage` (`saveInvDraftToStorage()`) lengkap dengan indikator **Belum Disimpan** dan konfirmasi keluar/reset agar input tidak hilang saat aplikasi ditutup.
+* **Katalog Item Kamar/Resto & Daftar Rekening Bank di SQLite (`FEAT-11`)** (`src-tauri/src/db.rs`, `src-tauri/src/invoice.rs`, `src-tauri/src/commands.rs`, `src/index.html`, `src/app.js`): Menambahkan tabel `invoice_catalog_items` dan `invoice_bank_accounts`, modal **Katalog Item & Bank** (`#dialog-inv-catalog`), dropdown & autocomplete `<datalist>` pilihan item di bagian tagihan sambil tetap mendukung penginputan dan penyuntingan manual, serta dropdown **Rekening Bank** yang dipilih per invoice.
+* **Ucapan Terima Kasih pada Dokumen Invoice A4 (`FEAT-11`)** (`src-tauri/src/invoice.rs`): Menambahkan ucapan terima kasih bahasa Inggris (`"Thank you for staying with us..."` untuk Kamar dan `"Thank you for dining with us..."` untuk Resto) dengan aksen garis emas di bawah informasi pembayaran/TTD.
+
+### Changed
+* **Pengetatan Jarak Kosong Tata Letak A4 Invoice (`FEAT-11`)** (`src-tauri/src/invoice.rs`): Menyesuaikan posisi vertikal blok pembayaran dan tanda tangan (`footer_y`) agar mengikuti akhir ringkasan/catatan secara proporsional tanpa menyisakan ruang kosong berlebih pada invoice dengan sedikit item.
+
+
+---
+
+## [1.9.0] - 2026-12-01
+
+### Added
+* **Modul Pembuatan & Arsip Invoice Kamar & Resto (`FEAT-11`, Mandiri)** (`src-tauri/src/invoice.rs`, `src-tauri/src/db.rs`, `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs`, `src/index.html`, `src/style.css`, `src/app.js`, `tests/invoice_tests.rs`):
+  * Menambahkan 3 tabel SQLite (`invoices`, `invoice_items`, `invoice_sequences`) yang berdiri sendiri (tidak memengaruhi `transactions`, `room_reservations`, maupun Rekap Pajak 10%).
+  * Mendukung tipe **Invoice Kamar** (`Qty x Nights x Price`, auto-hitung malam dari Check-in/Check-out) dan **Invoice Resto** (`Qty x Price` saat `Days` kosong/`-`, atau `Qty x Days x Price` saat `Days` diisi) hingga 25 baris item dinamis per invoice.
+  * Penomoran otomatis monoton per jenis dan per tahun (`INV/KMR/{BULAN_ROMAWI}/{TAHUN}/{NNN}` dan `INV/RST/{BULAN_ROMAWI}/{TAHUN}/{NNN}`) dengan kemampuan sunting manual sebelum terbit serta penguncian nomor & tipe pasca simpan.
+  * Kalkulasi real-time & backend tervalidasi untuk diskon (`none`, `percent`, `amount`), pajak opsional (`tax_enabled`, tarif bawaan `10%` dihitung setelah diskon), Down Payment (`DP`), tombol cepat **Tandai Lunas**, serta status otomatis (`unpaid`, `dp`, `paid`, `void`).
+  * Renderer SVG kanonik **A4 Portrait (`210 x 297 mm`)** yang sama untuk pratinjau langsung, **1-klik Simpan PDF** vektor (`svg2pdf`), dan cetak borderless, lengkap dengan 3 mode tanda tangan (`digital`, `wet`, `none`) serta dialog Pengaturan Default Invoice & Rekening Bank khusus `admin` (berbagi aset logo dan TTD/stempel dengan modul Sertifikat).
+  * Hak akses operasional: baik `staff` maupun `admin` dapat membuat, mengedit invoice aktif, menduplikasi ke invoice baru, mengekspor PDF, dan mencetak; pembatalan (`void`/`activate`), hapus permanen, serta pengaturan bank/penandatangan dibatasi khusus `admin`.
+
+### Fixed
+* **Profil Usaha, Konsistensi Dialog Status & Ikon SVG UI** (`src/index.html`, `src/style.css`, `src/app.js`, `src-tauri/src/certificate.rs`, `src-tauri/src/tax_report.rs`): Menambahkan field `contactNumber` pada Profil Usaha serta sinkronisasi `businessName` lintas layar login, Form 1 Pariwisata, dan footer sertifikat, memperbaiki titik SVG ikon `info`/`warning` dialog serta ikon header/navigasi, dan mengganti dialog `alert()` dengan `appSuccess()`, `appError()`, serta `appAlert(..., 'Periksa Input', 'warning')`.
 
 ---
 

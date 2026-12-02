@@ -4,6 +4,7 @@ pub mod commands;
 pub mod db;
 pub mod excel;
 pub mod excel_importer;
+pub mod invoice;
 pub mod optimizer;
 pub mod tax_report;
 
@@ -99,6 +100,29 @@ pub fn run() {
             get_program_types,
             save_program_type,
             delete_program_type,
+            // Invoices
+            get_invoices,
+            get_invoice_detail,
+            get_invoice_years,
+            get_next_invoice_no,
+            create_invoice,
+            update_invoice,
+            set_invoice_status,
+            delete_invoice,
+            preview_invoice_svg,
+            export_invoice_pdf,
+            print_invoice,
+            get_invoice_settings,
+            update_invoice_settings,
+            get_invoice_holds,
+            save_invoice_hold,
+            delete_invoice_hold,
+            get_invoice_catalog_items,
+            save_invoice_catalog_item,
+            delete_invoice_catalog_item,
+            get_invoice_bank_accounts,
+            save_invoice_bank_account,
+            delete_invoice_bank_account,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,6 +1,6 @@
 [package]
 name = "excel-subset-app"
-version = "1.8.0"
+version = "1.9.0"
 description = "Aplikasi Desktop Subset-Sum Excel Ultra-Ringan"
 authors = ["Muhammad Syahid Ramadhon"]
 edition = "2021"
@@ -20,6 +20,9 @@ path = "../tests/erp_core_tests.rs"
 [[test]]
 name = "certificate_tests"
 path = "../tests/certificate_tests.rs"
+[[test]]
+name = "invoice_tests"
+path = "../tests/invoice_tests.rs"
 
 
 

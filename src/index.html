@@ -202,6 +202,17 @@
           </svg>
           <span>Sertifikat Training</span>
         </button>
+
+        <!-- 5. Menu Langsung: Invoice Kamar & Resto -->
+        <button type="button" id="nav-tab-invoices" class="nav-direct-btn" data-action="view-tab" data-tab="invoices">
+          <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="8" y1="13" x2="16" y2="13" />
+            <line x1="8" y1="17" x2="13" y2="17" />
+          </svg>
+          <span>Invoice</span>
+        </button>
       </nav>
 
       <!-- Right Header Actions -->
@@ -1319,6 +1330,349 @@
         </section>
       </section>
 
+      <!-- VIEW 6: INVOICE KAMAR & RESTO (FEAT-11, STANDALONE) -->
+      <section id="view-invoices" class="module-view">
+        <div class="cert-scope-bar">
+          <div class="cert-scope-meta">
+            <h2 class="cert-page-heading">Pembuatan &amp; Arsip Invoice</h2>
+            <span id="inv-property-note" class="cert-property-note">Properti: ANDA BUNGALOWS &amp; RESTAURANT</span>
+            <span id="inv-summary-counts" class="card-subtitle">0 Tersimpan</span>
+          </div>
+          <div class="header-actions">
+            <button type="button" id="btn-inv-catalog" class="btn btn-secondary">
+              Katalog Item &amp; Bank
+            </button>
+            <button type="button" id="btn-inv-settings" class="btn btn-secondary hidden">
+              Pengaturan Invoice &amp; Bank
+            </button>
+          </div>
+        </div>
+
+        <div class="inv-workspace-grid">
+          <!-- Left: Form Input & Kalkulator Invoice -->
+          <section class="card inv-form-card">
+            <div class="card-header">
+              <div class="cert-form-heading-wrap">
+                <h3 id="inv-form-heading" class="card-title">Buat Invoice Baru</h3>
+                <span id="inv-dirty-badge" class="cert-dirty-badge hidden">Belum Disimpan</span>
+              </div>
+              <button type="button" id="btn-inv-reset" class="btn btn-secondary btn-sm">Baru / Reset</button>
+            </div>
+
+            <div id="inv-holds-panel" class="inv-holds-panel hidden">
+              <div class="inv-holds-header">
+                <span id="inv-holds-title" class="cert-field-label">Daftar Invoice Ditahan (Hold)</span>
+              </div>
+              <div id="inv-holds-list" class="inv-holds-list"></div>
+            </div>
+
+            <div id="inv-edit-banner" class="cert-edit-banner hidden">
+              <span id="inv-edit-label">Mode Edit Invoice</span>
+              <button type="button" id="btn-inv-cancel-edit" class="btn btn-secondary btn-sm">Batal Edit</button>
+            </div>
+
+            <form id="form-invoice" aria-labelledby="inv-form-heading" novalidate>
+              <input type="hidden" id="inv-type" value="room">
+
+              <div class="inv-type-toggle" role="group" aria-label="Jenis Invoice">
+                <button type="button" id="btn-inv-type-room" class="inv-type-btn active" data-inv-type="room" aria-pressed="true">
+                  Invoice Kamar (Bungalows)
+                </button>
+                <button type="button" id="btn-inv-type-resto" class="inv-type-btn" data-inv-type="restaurant" aria-pressed="false">
+                  Invoice Resto (Restaurant)
+                </button>
+              </div>
+
+              <div class="cert-form-grid">
+                <div class="cert-field-group is-full">
+                  <label for="inv-no" class="cert-field-label">
+                    Nomor Invoice <span class="cert-required-mark" aria-hidden="true">*</span>
+                  </label>
+                  <span id="inv-no-hint" class="cert-field-hint">Format otomatis: INV/KMR/XII/2026/001 (terkunci setelah disimpan).</span>
+                  <div class="cert-inline-input">
+                    <input type="text" id="inv-no" class="cert-field-control font-mono"
+                      autocorrect="off" autocapitalize="none" spellcheck="false"
+                      aria-describedby="inv-no-hint"
+                      placeholder="INV/KMR/XII/2026/001" required>
+                    <button type="button" id="btn-inv-auto-no" class="btn btn-secondary btn-sm">Otomatis</button>
+                  </div>
+                </div>
+
+                <div class="cert-field-group">
+                  <label for="inv-bill-to" class="cert-field-label">
+                    Ditagihkan Kepada (Tamu / Agen) <span class="cert-required-mark" aria-hidden="true">*</span>
+                  </label>
+                  <input type="text" id="inv-bill-to" class="cert-field-control" placeholder="Nama tamu atau agen perjalanan" required>
+                </div>
+
+                <div class="cert-field-group">
+                  <label for="inv-contact" class="cert-field-label">Kontak / PIC (Opsional)</label>
+                  <input type="text" id="inv-contact" class="cert-field-control" placeholder="No. HP / WhatsApp / Email">
+                </div>
+
+                <div class="cert-field-group">
+                  <label for="inv-issue-date" class="cert-field-label">
+                    Tanggal Terbit <span class="cert-required-mark" aria-hidden="true">*</span>
+                  </label>
+                  <input type="date" id="inv-issue-date" class="cert-field-control" required>
+                </div>
+
+                <div class="cert-field-group">
+                  <label for="inv-payment-due" class="cert-field-label">
+                    Jatuh Tempo <span class="cert-required-mark" aria-hidden="true">*</span>
+                  </label>
+                  <input type="date" id="inv-payment-due" class="cert-field-control" required>
+                </div>
+
+                <div id="inv-room-dates-row" class="inv-dates-pair is-full">
+                  <div class="cert-field-group">
+                    <label for="inv-checkin" class="cert-field-label">
+                      Check-in <span class="cert-required-mark" aria-hidden="true">*</span>
+                    </label>
+                    <input type="date" id="inv-checkin" class="cert-field-control">
+                  </div>
+                  <div class="cert-field-group">
+                    <label for="inv-checkout" class="cert-field-label">
+                      Check-out <span class="cert-required-mark" aria-hidden="true">*</span>
+                    </label>
+                    <input type="date" id="inv-checkout" class="cert-field-control">
+                  </div>
+                </div>
+
+                <div id="inv-resto-date-row" class="cert-field-group is-full hidden">
+                  <label for="inv-event-date" class="cert-field-label">Tanggal Acara / Order</label>
+                  <input type="date" id="inv-event-date" class="cert-field-control">
+                </div>
+              </div>
+
+              <!-- Dynamic Items List -->
+              <div class="inv-items-section">
+                <div class="inv-items-header">
+                  <span id="inv-items-heading" class="cert-field-label">Daftar Item Tagihan (Maks. 25)</span>
+                  <div class="inv-items-header-actions">
+                    <select id="inv-catalog-picker" class="cert-field-control inv-catalog-picker" aria-label="Pilih item dari katalog">
+                      <option value="">+ Pilih dari Katalog...</option>
+                    </select>
+                    <button type="button" id="btn-inv-add-item" class="btn btn-secondary btn-sm">+ Tambah Item</button>
+                  </div>
+                </div>
+                <datalist id="inv-catalog-datalist"></datalist>
+                <div id="inv-items-list" class="inv-items-stack" role="group" aria-labelledby="inv-items-heading"></div>
+              </div>
+
+              <!-- Discount, Tax & DP Controls -->
+              <div class="inv-finance-grid">
+                <div class="cert-field-group">
+                  <label for="inv-discount-type" class="cert-field-label">Jenis Diskon</label>
+                  <select id="inv-discount-type" class="cert-field-control">
+                    <option value="none">Tanpa Diskon</option>
+                    <option value="percent">Persentase (%)</option>
+                    <option value="amount">Nominal (Rp)</option>
+                  </select>
+                </div>
+
+                <div class="cert-field-group">
+                  <label for="inv-discount-value" class="cert-field-label">Nilai Diskon</label>
+                  <input type="number" id="inv-discount-value" class="cert-field-control font-mono" min="0" step="1" value="0" disabled>
+                </div>
+
+                <div class="cert-field-group">
+                  <label class="cert-checkbox-row inv-tax-toggle" for="inv-tax-enabled">
+                    <input type="checkbox" id="inv-tax-enabled">
+                    <span>Sertakan Pajak / PB1</span>
+                  </label>
+                </div>
+
+                <div class="cert-field-group">
+                  <label for="inv-tax-rate" class="cert-field-label">Tarif Pajak (%)</label>
+                  <input type="number" id="inv-tax-rate" class="cert-field-control font-mono" min="0" max="100" step="0.5" value="10" disabled>
+                </div>
+
+                <div class="cert-field-group is-full">
+                  <label for="inv-down-payment" class="cert-field-label">Uang Muka / DP (Rp)</label>
+                  <div class="cert-inline-input">
+                    <input type="number" id="inv-down-payment" class="cert-field-control font-mono" min="0" step="1" value="0">
+                    <button type="button" id="btn-inv-mark-paid" class="btn btn-secondary btn-sm">Tandai Lunas</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Live Calculation Breakdown -->
+              <div class="inv-summary-box">
+                <div class="inv-summary-row">
+                  <span>Subtotal</span>
+                  <strong id="inv-sum-subtotal" class="font-mono">Rp 0</strong>
+                </div>
+                <div id="inv-sum-discount-row" class="inv-summary-row hidden">
+                  <span id="inv-sum-discount-label">Diskon</span>
+                  <strong id="inv-sum-discount" class="font-mono inv-text-discount">-Rp 0</strong>
+                </div>
+                <div id="inv-sum-tax-row" class="inv-summary-row hidden">
+                  <span id="inv-sum-tax-label">Pajak / PB1 (10%)</span>
+                  <strong id="inv-sum-tax" class="font-mono">Rp 0</strong>
+                </div>
+                <div class="inv-summary-row inv-summary-total">
+                  <span>Total</span>
+                  <strong id="inv-sum-total" class="font-mono">Rp 0</strong>
+                </div>
+                <div id="inv-sum-dp-row" class="inv-summary-row hidden">
+                  <span>Uang Muka (DP)</span>
+                  <strong id="inv-sum-dp" class="font-mono">-Rp 0</strong>
+                </div>
+                <div id="inv-summary-due-box" class="inv-summary-row inv-summary-due">
+                  <span>Sisa Tagihan</span>
+                  <strong id="inv-sum-balance" class="font-mono">Rp 0</strong>
+                </div>
+              </div>
+
+              <div class="cert-form-grid mt-3">
+                <div class="cert-field-group">
+                  <label for="inv-bank-account" class="cert-field-label">Rekening Bank</label>
+                  <select id="inv-bank-account" class="cert-field-control"></select>
+                </div>
+
+                <div class="cert-field-group">
+                  <label for="inv-signature-mode" class="cert-field-label">Mode Tanda Tangan</label>
+                  <select id="inv-signature-mode" class="cert-field-control">
+                    <option value="digital">TTD &amp; Stempel Digital</option>
+                    <option value="wet">Tanda Tangan Basah</option>
+                    <option value="none">Tanpa Tanda Tangan</option>
+                  </select>
+                </div>
+
+                <div class="cert-field-group is-full">
+                  <label for="inv-notes" class="cert-field-label">Catatan (Opsional)</label>
+                  <input type="text" id="inv-notes" class="cert-field-control" placeholder="Info tambahan untuk tamu...">
+                </div>
+              </div>
+
+              <div id="inv-form-error" class="cert-status-line error hidden" role="alert" tabindex="-1"></div>
+
+              <div class="cert-form-actions">
+                <button type="submit" id="btn-inv-save" class="btn cert-btn-primary">
+                  Simpan Invoice
+                </button>
+                <button type="button" id="btn-inv-hold" class="btn btn-secondary">
+                  Tahan (Hold)
+                </button>
+                <button type="button" id="btn-inv-duplicate" class="btn btn-secondary hidden">
+                  Duplikat ke Baru
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Right: Live A4 Portrait Preview & PDF Export -->
+          <section class="card inv-preview-card">
+            <div class="cert-preview-toolbar">
+              <div>
+                <h3 class="card-title">Pratinjau Invoice Langsung</h3>
+                <span id="inv-preview-status-hint" class="card-subtitle">A4 Portrait (210 x 297 mm)</span>
+              </div>
+              <div class="cert-export-actions">
+                <button type="button" id="btn-inv-export-pdf" class="btn cert-btn-primary">
+                  Simpan PDF
+                </button>
+                <button type="button" id="btn-inv-print" class="btn btn-secondary">
+                  Cetak
+                </button>
+              </div>
+            </div>
+
+            <div id="inv-archive-preview-banner" class="cert-archive-preview-banner hidden">
+              <span id="inv-archive-preview-label">Pratinjau Arsip</span>
+              <button type="button" id="btn-inv-back-to-draft" class="btn btn-secondary btn-sm">Kembali ke Form</button>
+            </div>
+
+            <div class="inv-preview-stage">
+              <div id="inv-preview-frame" class="inv-paper-frame">
+                <div id="inv-preview-container" aria-label="Pratinjau Invoice">
+                  <div class="inv-preview-loading">Memuat pratinjau invoice...</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="inv-status-live" class="cert-status-line info hidden" role="status" aria-live="polite"></div>
+          </section>
+        </div>
+
+        <!-- Bottom: Riwayat Invoice Tersimpan (SQLite) -->
+        <section class="table-section card mt-4">
+          <div class="cert-history-header">
+            <div>
+              <h3 id="inv-history-heading" class="card-title">Riwayat Invoice Tersimpan</h3>
+              <span id="inv-history-meta" class="card-subtitle">Memuat data invoice...</span>
+            </div>
+            <search>
+              <form id="form-inv-filter" class="cert-filter-form">
+                <label for="inv-filter-search" class="visually-hidden">Cari invoice</label>
+                <input type="search" id="inv-filter-search" class="cert-field-control cert-filter-search"
+                  autocorrect="off" autocapitalize="none" spellcheck="false"
+                  placeholder="Cari no. invoice, nama tamu...">
+                <label for="inv-filter-type" class="visually-hidden">Filter tipe invoice</label>
+                <select id="inv-filter-type" class="cert-field-control cert-filter-select">
+                  <option value="all">Semua Tipe</option>
+                  <option value="room">Kamar</option>
+                  <option value="restaurant">Resto</option>
+                </select>
+                <label for="inv-filter-status" class="visually-hidden">Filter status invoice</label>
+                <select id="inv-filter-status" class="cert-field-control cert-filter-select">
+                  <option value="all">Semua Status</option>
+                  <option value="unpaid">Belum Lunas</option>
+                  <option value="dp">DP</option>
+                  <option value="paid">Lunas</option>
+                  <option value="void">Dibatalkan</option>
+                </select>
+                <label for="inv-filter-year" class="visually-hidden">Filter tahun</label>
+                <select id="inv-filter-year" class="cert-field-control cert-filter-select">
+                  <option value="all">Semua Tahun</option>
+                </select>
+                <button type="submit" id="btn-inv-filter" class="btn btn-secondary">Cari</button>
+              </form>
+            </search>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="inv-history-heading" class="cert-table-region">
+            <table class="cert-history-table">
+              <thead>
+                <tr>
+                  <th>No. Invoice</th>
+                  <th>Tipe</th>
+                  <th>Tamu / Agen</th>
+                  <th>Tanggal &amp; Periode</th>
+                  <th style="text-align: right;">Total</th>
+                  <th style="text-align: right;">DP</th>
+                  <th style="text-align: right;">Sisa Tagihan</th>
+                  <th>Status</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="inv-history-body">
+                <tr>
+                  <td colspan="9" class="text-center text-muted">Memuat riwayat invoice...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="pagination-bar">
+            <div class="pagination-size">
+              <label for="inv-page-size">Baris per halaman:</label>
+              <select id="inv-page-size" class="form-control form-control-sm">
+                <option value="25" selected>25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </div>
+            <div class="pagination-info" id="inv-page-info">Halaman 1 dari 1 (0 data)</div>
+            <div class="pagination-controls">
+              <button type="button" id="btn-inv-prev" class="btn btn-secondary btn-sm" disabled>&lt; Sebelumnya</button>
+              <button type="button" id="btn-inv-next" class="btn btn-secondary btn-sm" disabled>Selanjutnya &gt;</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
     </main>
   </div>
 
@@ -1981,7 +2335,191 @@
     </div>
   </dialog>
 
+  <!-- Native Dialog: Pengaturan Invoice & Rekening Bank (Khusus Admin) -->
+  <dialog id="dialog-inv-settings" class="cert-settings-dialog" aria-labelledby="inv-settings-title">
+    <div class="modal-header">
+      <h2 id="inv-settings-title" class="modal-title">Pengaturan Default Invoice &amp; Bank</h2>
+      <button type="button" id="btn-close-inv-settings" class="btn-close-modal" aria-label="Tutup pengaturan invoice">&times;</button>
+    </div>
+    <form id="form-inv-settings" class="modal-body" novalidate>
+      <div class="cert-form-grid">
+        <div class="cert-field-group">
+          <label for="cfg-inv-bank" class="cert-field-label">Nama Bank</label>
+          <input type="text" id="cfg-inv-bank" class="cert-field-control" placeholder="Nama bank (mis. Bank BRI)" required>
+        </div>
+        <div class="cert-field-group">
+          <label for="cfg-inv-an" class="cert-field-label">Atas Nama (A/N)</label>
+          <input type="text" id="cfg-inv-an" class="cert-field-control" placeholder="Nama pemilik rekening" required>
+        </div>
+        <div class="cert-field-group is-full">
+          <label for="cfg-inv-rek" class="cert-field-label">Nomor Rekening</label>
+          <input type="text" id="cfg-inv-rek" class="cert-field-control font-mono" placeholder="Nomor rekening bank" required>
+        </div>
+        <div class="cert-field-group is-full">
+          <label for="cfg-inv-note" class="cert-field-label">Teks Instruksi Pembayaran</label>
+          <input type="text" id="cfg-inv-note" class="cert-field-control" placeholder="Instruksi metode pembayaran untuk tamu">
+        </div>
+        <div class="cert-field-group">
+          <label for="cfg-inv-tax" class="cert-field-label">Tarif Pajak Default (%)</label>
+          <input type="number" id="cfg-inv-tax" class="cert-field-control font-mono" min="0" max="100" step="0.5" value="10" required>
+        </div>
+        <div class="cert-field-group">
+          <label for="cfg-inv-city" class="cert-field-label">Kota Penerbitan</label>
+          <input type="text" id="cfg-inv-city" class="cert-field-control" placeholder="Nama kota penerbitan" required>
+        </div>
+        <div class="cert-field-group">
+          <label for="cfg-inv-signer" class="cert-field-label">Nama Penandatangan</label>
+          <input type="text" id="cfg-inv-signer" class="cert-field-control" placeholder="Nama penandatangan" required>
+        </div>
+        <div class="cert-field-group">
+          <label for="cfg-inv-title" class="cert-field-label">Jabatan Penandatangan</label>
+          <input type="text" id="cfg-inv-title" class="cert-field-control" placeholder="Jabatan (mis. Manager)" required>
+        </div>
+        <div class="cert-field-group is-full">
+          <label for="cfg-inv-sig-mode" class="cert-field-label">Mode Tanda Tangan Bawaan</label>
+          <select id="cfg-inv-sig-mode" class="cert-field-control">
+            <option value="digital">TTD &amp; Stempel Digital</option>
+            <option value="wet">Tanda Tangan Basah</option>
+            <option value="none">Tanpa Tanda Tangan (Elektronik)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="cert-asset-grid mt-3">
+        <div class="cert-asset-box">
+          <span class="cert-field-label">Logo Usaha (Berbagi dengan Sertifikat)</span>
+          <div class="cert-asset-thumb">
+            <img id="cfg-inv-logo-preview" alt="Logo Invoice Aktif" width="160" height="72">
+          </div>
+          <div class="cert-asset-actions">
+            <button type="button" id="btn-cfg-inv-upload-logo" class="btn btn-secondary btn-sm">Ganti Logo</button>
+            <button type="button" id="btn-cfg-inv-reset-logo" class="btn btn-secondary btn-sm">Pakai Bawaan</button>
+          </div>
+        </div>
+        <div class="cert-asset-box">
+          <span class="cert-field-label">TTD &amp; Stempel Digital (Berbagi dengan Sertifikat)</span>
+          <div class="cert-asset-thumb">
+            <img id="cfg-inv-sig-preview" class="hidden" alt="TTD Digital Aktif" width="160" height="72">
+            <span id="cfg-inv-sig-empty" class="text-muted" style="font-size: 11.5px;">Belum ada gambar TTD/stempel</span>
+          </div>
+          <div class="cert-asset-actions">
+            <button type="button" id="btn-cfg-inv-upload-sig" class="btn btn-secondary btn-sm">Unggah PNG</button>
+            <button type="button" id="btn-cfg-inv-clear-sig" class="btn btn-secondary btn-sm">Hapus TTD</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-inv-settings" class="btn btn-secondary">Batal</button>
+        <button type="submit" id="btn-save-inv-settings" class="btn cert-btn-primary">Simpan Pengaturan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Dialog: Katalog Item & Rekening Bank Invoice -->
+  <dialog id="dialog-inv-catalog" class="cert-catalog-dialog" aria-labelledby="inv-catalog-title">
+    <div class="modal-header">
+      <h2 id="inv-catalog-title" class="modal-title">Katalog Item &amp; Rekening Bank</h2>
+      <button type="button" id="btn-close-inv-catalog" class="btn-close-modal" aria-label="Tutup katalog invoice">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="inv-catalog-status" class="cert-status-line info hidden" role="alert"></div>
+      <div id="inv-catalog-confirm" class="cert-archive-preview-banner hidden">
+        <span id="inv-catalog-confirm-text"></span>
+        <div class="cert-row-actions">
+          <button type="button" id="btn-inv-cat-confirm-yes" class="btn btn-danger btn-sm">Ya, Hapus</button>
+          <button type="button" id="btn-inv-cat-confirm-no" class="btn btn-secondary btn-sm">Batal</button>
+        </div>
+      </div>
+
+      <div class="cert-catalog-tabs" role="tablist" aria-label="Kategori katalog invoice">
+        <button type="button" id="tab-inv-cat-items" class="cert-catalog-tab is-active" role="tab" aria-selected="true" aria-controls="panel-inv-cat-items">
+          Item Kamar &amp; Resto
+        </button>
+        <button type="button" id="tab-inv-cat-banks" class="cert-catalog-tab" role="tab" aria-selected="false" aria-controls="panel-inv-cat-banks">
+          Rekening Bank
+        </button>
+      </div>
+
+      <section id="panel-inv-cat-items" class="cert-catalog-panel" role="tabpanel" aria-labelledby="tab-inv-cat-items">
+        <div class="cert-catalog-layout">
+          <div class="cert-catalog-list-wrap">
+            <div class="inv-cat-filter-row">
+              <label for="inv-cat-item-filter" class="visually-hidden">Filter tipe item</label>
+              <select id="inv-cat-item-filter" class="cert-field-control">
+                <option value="all">Semua Tipe</option>
+                <option value="room">Kamar</option>
+                <option value="restaurant">Resto</option>
+              </select>
+            </div>
+            <div id="inv-cat-items-list" class="cert-catalog-list"></div>
+          </div>
+          <form id="form-inv-cat-item" class="cert-catalog-form" novalidate>
+            <input type="hidden" id="inv-cat-item-id">
+            <div class="cert-form-grid">
+              <div class="cert-field-group">
+                <label for="inv-cat-item-type" class="cert-field-label">Tipe Unit</label>
+                <select id="inv-cat-item-type" class="cert-field-control">
+                  <option value="room">Kamar (Bungalows)</option>
+                  <option value="restaurant">Resto (Restaurant)</option>
+                </select>
+              </div>
+              <div class="cert-field-group">
+                <label for="inv-cat-item-price" class="cert-field-label">Harga Satuan (Rp)</label>
+                <input type="number" id="inv-cat-item-price" class="cert-field-control font-mono" min="0" step="1000" value="0" required>
+              </div>
+              <div class="cert-field-group is-full">
+                <label for="inv-cat-item-name" class="cert-field-label">Nama Item / Kamar / Menu</label>
+                <input type="text" id="inv-cat-item-name" class="cert-field-control" placeholder="Contoh: Deluxe Bungalow / Paket Makan Siang" required autofocus>
+              </div>
+            </div>
+            <div class="cert-catalog-form-actions">
+              <button type="submit" id="btn-inv-cat-item-save" class="btn cert-btn-primary btn-sm">Simpan Item</button>
+              <button type="button" id="btn-inv-cat-item-new" class="btn btn-secondary btn-sm">Tambah Baru</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section id="panel-inv-cat-banks" class="cert-catalog-panel hidden" role="tabpanel" aria-labelledby="tab-inv-cat-banks">
+        <div class="cert-catalog-layout">
+          <div class="cert-catalog-list-wrap">
+            <div id="inv-cat-banks-list" class="cert-catalog-list"></div>
+          </div>
+          <form id="form-inv-cat-bank" class="cert-catalog-form" novalidate>
+            <input type="hidden" id="inv-cat-bank-id">
+            <div class="cert-form-grid">
+              <div class="cert-field-group">
+                <label for="inv-cat-bank-name" class="cert-field-label">Nama Bank</label>
+                <input type="text" id="inv-cat-bank-name" class="cert-field-control" placeholder="Bank BRI / BCA / Mandiri" required>
+              </div>
+              <div class="cert-field-group">
+                <label for="inv-cat-bank-holder" class="cert-field-label">Atas Nama (Account Name)</label>
+                <input type="text" id="inv-cat-bank-holder" class="cert-field-control" placeholder="Nama pemilik rekening" required>
+              </div>
+              <div class="cert-field-group is-full">
+                <label for="inv-cat-bank-number" class="cert-field-label">Nomor Rekening</label>
+                <input type="text" id="inv-cat-bank-number" class="cert-field-control font-mono" placeholder="Nomor rekening bank" required>
+              </div>
+              <div class="cert-field-group is-full">
+                <label class="cert-checkbox-row" for="inv-cat-bank-default">
+                  <input type="checkbox" id="inv-cat-bank-default">
+                  <span>Jadikan rekening utama</span>
+                </label>
+              </div>
+            </div>
+            <div class="cert-catalog-form-actions">
+              <button type="submit" id="btn-inv-cat-bank-save" class="btn cert-btn-primary btn-sm">Simpan Rekening</button>
+              <button type="button" id="btn-inv-cat-bank-new" class="btn btn-secondary btn-sm">Tambah Baru</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </dialog>
+
   <div id="cert-print-stage" aria-hidden="true"></div>
+  <div id="inv-print-stage" aria-hidden="true"></div>
 
   <script src="app.js"></script>
 </body>
