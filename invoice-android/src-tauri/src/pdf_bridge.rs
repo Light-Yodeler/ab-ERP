@@ -150,7 +150,7 @@ pub fn save_pdf_to_dir(
 }
 
 #[cfg(target_os = "android")]
-pub struct SharePdfBridge<R: tauri::Runtime>(pub tauri::plugin::PluginHandle<R>);
+pub struct SharePdfHandle<R: tauri::Runtime>(pub tauri::plugin::PluginHandle<R>);
 
 #[cfg(target_os = "android")]
 #[derive(serde::Serialize)]
@@ -171,7 +171,10 @@ struct SavePdfArgs<'a> {
 #[cfg(target_os = "android")]
 #[derive(serde::Deserialize)]
 struct SavePdfResult {
-    location: String,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -181,7 +184,7 @@ pub fn save_pdf_to_downloads_file<R: tauri::Runtime>(
     file_name: &str,
 ) -> Result<String, String> {
     use tauri::Manager;
-    let bridge = app.state::<SharePdfBridge<R>>();
+    let bridge = app.state::<SharePdfHandle<R>>();
     let path_str = temp_path
         .to_str()
         .ok_or_else(|| "Path berkas PDF tidak valid.".to_string())?;
@@ -195,7 +198,10 @@ pub fn save_pdf_to_downloads_file<R: tauri::Runtime>(
             },
         )
         .map_err(|e| format!("Gagal menyimpan PDF ke Downloads Android: {}", e))?;
-    Ok(res.location)
+    Ok(res
+        .location
+        .or(res.message)
+        .unwrap_or_else(|| format!("Downloads/{}", file_name)))
 }
 
 #[cfg(target_os = "android")]
@@ -205,7 +211,7 @@ pub fn share_pdf_file<R: tauri::Runtime>(
     title: &str,
 ) -> Result<(), String> {
     use tauri::Manager;
-    let bridge = app.state::<SharePdfBridge<R>>();
+    let bridge = app.state::<SharePdfHandle<R>>();
     let path_str = temp_path
         .to_str()
         .ok_or_else(|| "Path berkas PDF tidak valid.".to_string())?;

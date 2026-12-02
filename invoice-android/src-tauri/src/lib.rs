@@ -6,7 +6,22 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let share_pdf_plugin = tauri::plugin::Builder::<tauri::Wry, ()>::new("share-pdf")
+        .setup(|app, api| {
+            #[cfg(target_os = "android")]
+            {
+                let handle =
+                    api.register_android_plugin("com.andabungalows.invoice", "SharePdfPlugin")?;
+                app.manage(pdf_bridge::SharePdfHandle(handle));
+            }
+            #[cfg(not(target_os = "android"))]
+            let _ = (app, api);
+            Ok(())
+        })
+        .build();
+
     tauri::Builder::default()
+        .plugin(share_pdf_plugin)
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
