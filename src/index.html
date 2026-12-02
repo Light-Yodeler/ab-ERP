@@ -1336,6 +1336,7 @@
           <div class="cert-scope-meta">
             <h2 class="cert-page-heading">Pembuatan &amp; Arsip Invoice</h2>
             <span id="inv-property-note" class="cert-property-note">Properti: ANDA BUNGALOWS &amp; RESTAURANT</span>
+            <span id="inv-cloud-status-pill" class="inv-cloud-pill is-local">Lokal (Offline)</span>
             <span id="inv-summary-counts" class="card-subtitle">0 Tersimpan</span>
           </div>
           <div class="header-actions">
@@ -1344,6 +1345,24 @@
             </button>
             <button type="button" id="btn-inv-settings" class="btn btn-secondary hidden">
               Pengaturan Invoice &amp; Bank
+            </button>
+            <button type="button" id="btn-inv-cloud-users" class="btn btn-secondary hidden">
+              Akun Cloud
+            </button>
+            <button type="button" id="btn-inv-cloud-sync" class="btn btn-secondary hidden">
+              Sinkron Cloud &amp; Migrasi
+            </button>
+          </div>
+        </div>
+
+        <div id="inv-cloud-login-banner" class="inv-cloud-banner hidden" role="status">
+          <div class="inv-cloud-banner-text">
+            <strong>Mode Cloud Invoice Aktif: Sesi Cloud Belum Masuk</strong>
+            <span id="inv-cloud-banner-desc">Modul ERP lokal (Rekap Pajak, Buku Kas, Impor, dan Sertifikat) tetap dapat dipakai secara offline. Login ke Cloud Invoice untuk memuat, menyimpan, dan menyinkronkan invoice ke Cloudflare D1.</span>
+          </div>
+          <div class="inv-cloud-banner-actions">
+            <button type="button" id="btn-inv-open-cloud-login" class="btn cert-btn-primary btn-sm">
+              Login Cloud Invoice
             </button>
           </div>
         </div>
@@ -2342,6 +2361,27 @@
       <button type="button" id="btn-close-inv-settings" class="btn-close-modal" aria-label="Tutup pengaturan invoice">&times;</button>
     </div>
     <form id="form-inv-settings" class="modal-body" novalidate>
+      <div id="inv-cfg-cloud-profile-section" class="inv-cfg-cloud-section hidden">
+        <div class="inv-cfg-cloud-note">
+          <strong>Profil Usaha Cloud Invoice (Terpisah dari Sertifikat &amp; Pajak Lokal)</strong>
+          <p>Profil usaha, logo, dan TTD di bawah ini disimpan langsung ke Cloudflare D1 khusus untuk Invoice. Pengaturan Sertifikat Pelatihan dan Pajak Daerah (NPWPD) lokal tidak ikut berubah. Batas gambar Cloud: maks. 500 KB (PNG/JPEG).</p>
+        </div>
+        <div class="cert-form-grid">
+          <div class="cert-field-group is-full">
+            <label for="cfg-inv-cloud-biz-name" class="cert-field-label">Nama Usaha (Cloud Invoice)</label>
+            <input type="text" id="cfg-inv-cloud-biz-name" class="cert-field-control" placeholder="Nama properti / usaha untuk invoice Cloud">
+          </div>
+          <div class="cert-field-group is-full">
+            <label for="cfg-inv-cloud-biz-addr" class="cert-field-label">Alamat Usaha (Cloud Invoice)</label>
+            <textarea id="cfg-inv-cloud-biz-addr" class="cert-field-control" rows="2" placeholder="Alamat lengkap yang ditampilkan pada invoice Cloud"></textarea>
+          </div>
+          <div class="cert-field-group is-full">
+            <label for="cfg-inv-cloud-contact" class="cert-field-label">Nomor Kontak (Cloud Invoice)</label>
+            <input type="text" id="cfg-inv-cloud-contact" class="cert-field-control" placeholder="No. HP / WhatsApp / Email usaha">
+          </div>
+        </div>
+      </div>
+
       <div class="cert-form-grid">
         <div class="cert-field-group">
           <label for="cfg-inv-bank" class="cert-field-label">Nama Bank</label>
@@ -2387,7 +2427,7 @@
 
       <div class="cert-asset-grid mt-3">
         <div class="cert-asset-box">
-          <span class="cert-field-label">Logo Usaha (Berbagi dengan Sertifikat)</span>
+          <span id="cfg-inv-logo-label" class="cert-field-label">Logo Usaha (Berbagi dengan Sertifikat)</span>
           <div class="cert-asset-thumb">
             <img id="cfg-inv-logo-preview" alt="Logo Invoice Aktif" width="160" height="72">
           </div>
@@ -2397,7 +2437,7 @@
           </div>
         </div>
         <div class="cert-asset-box">
-          <span class="cert-field-label">TTD &amp; Stempel Digital (Berbagi dengan Sertifikat)</span>
+          <span id="cfg-inv-sig-label" class="cert-field-label">TTD &amp; Stempel Digital (Berbagi dengan Sertifikat)</span>
           <div class="cert-asset-thumb">
             <img id="cfg-inv-sig-preview" class="hidden" alt="TTD Digital Aktif" width="160" height="72">
             <span id="cfg-inv-sig-empty" class="text-muted" style="font-size: 11.5px;">Belum ada gambar TTD/stempel</span>
@@ -2511,6 +2551,214 @@
             <div class="cert-catalog-form-actions">
               <button type="submit" id="btn-inv-cat-bank-save" class="btn cert-btn-primary btn-sm">Simpan Rekening</button>
               <button type="button" id="btn-inv-cat-bank-new" class="btn btn-secondary btn-sm">Tambah Baru</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- Native Dialog: Sinkron Cloud & Migrasi Data Lokal (Khusus Admin) -->
+  <dialog id="dialog-inv-cloud-sync" class="cert-catalog-dialog" aria-labelledby="inv-cloud-sync-title">
+    <div class="modal-header">
+      <h2 id="inv-cloud-sync-title" class="modal-title">Sinkron Cloud Invoice &amp; Migrasi Data Lokal</h2>
+      <button type="button" id="btn-close-inv-cloud-sync" class="btn-close-modal" aria-label="Tutup dialog sinkron cloud">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="inv-cloud-sync-status" class="cert-status-line hidden" role="alert"></div>
+
+      <section class="inv-cloud-panel" aria-labelledby="inv-cloud-cfg-heading">
+        <h3 id="inv-cloud-cfg-heading" class="inv-cloud-section-title">1. Koneksi &amp; Aktivasi Mode Cloud</h3>
+        <form id="form-inv-cloud-config" novalidate>
+          <div class="cert-field-group">
+            <label for="inv-cloud-url-input" class="cert-field-label">URL Worker Cloud Invoice</label>
+            <div class="cert-inline-input">
+              <input type="url" id="inv-cloud-url-input" class="cert-field-control font-mono"
+                autocorrect="off" autocapitalize="none" spellcheck="false"
+                placeholder="https://invoice-cloud.example.workers.dev">
+              <button type="button" id="btn-inv-cloud-test" class="btn btn-secondary btn-sm">Uji Koneksi</button>
+            </div>
+            <span id="inv-cloud-test-result" class="cert-field-hint">Masukkan URL HTTPS Worker Cloudflare lalu klik Uji Koneksi.</span>
+          </div>
+
+          <div class="inv-cloud-toggle-row">
+            <label class="cert-checkbox-row" for="inv-cloud-enabled-toggle">
+              <input type="checkbox" id="inv-cloud-enabled-toggle">
+              <span>Aktifkan Mode Cloud Invoice (simpan &amp; baca data Invoice dari Cloudflare D1)</span>
+            </label>
+          </div>
+
+          <div class="inv-cloud-actions-row">
+            <button type="submit" id="btn-inv-cloud-save-config" class="btn cert-btn-primary btn-sm">Simpan Konfigurasi Cloud</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="inv-cloud-panel" aria-labelledby="inv-mig-summary-heading">
+        <div class="inv-cloud-panel-head">
+          <h3 id="inv-mig-summary-heading" class="inv-cloud-section-title">2. Ringkasan Data Invoice Lokal</h3>
+          <button type="button" id="btn-inv-mig-refresh" class="btn btn-secondary btn-sm">Muat Ulang</button>
+        </div>
+        <div id="inv-mig-summary-grid" class="inv-mig-summary-grid">
+          <div class="inv-mig-stat"><span class="inv-mig-stat-label">Invoice</span><strong id="inv-mig-cnt-invoices" class="inv-mig-stat-val font-mono">0</strong></div>
+          <div class="inv-mig-stat"><span class="inv-mig-stat-label">Hold</span><strong id="inv-mig-cnt-holds" class="inv-mig-stat-val font-mono">0</strong></div>
+          <div class="inv-mig-stat"><span class="inv-mig-stat-label">Katalog</span><strong id="inv-mig-cnt-catalog" class="inv-mig-stat-val font-mono">0</strong></div>
+          <div class="inv-mig-stat"><span class="inv-mig-stat-label">Rekening</span><strong id="inv-mig-cnt-banks" class="inv-mig-stat-val font-mono">0</strong></div>
+          <div class="inv-mig-stat"><span class="inv-mig-stat-label">Urutan No.</span><strong id="inv-mig-cnt-seq" class="inv-mig-stat-val font-mono">0</strong></div>
+          <div class="inv-mig-stat"><span class="inv-mig-stat-label">Akun Lokal</span><strong id="inv-mig-cnt-users" class="inv-mig-stat-val font-mono">0</strong></div>
+        </div>
+        <div id="inv-mig-asset-warnings" class="cert-status-line warning hidden" role="status"></div>
+      </section>
+
+      <section class="inv-cloud-panel" aria-labelledby="inv-mig-run-heading">
+        <h3 id="inv-mig-run-heading" class="inv-cloud-section-title">3. Migrasi Data Lokal ke Cloud (1-Klik)</h3>
+        <p id="inv-mig-session-hint" class="cert-field-hint">Isi kredensial Admin Cloud untuk menyalin data invoice, katalog, rekening, akun pengguna, dan aset (&le; 500 KB) ke D1. Modul non-invoice tetap lokal.</p>
+        <form id="form-inv-cloud-migrate" novalidate>
+          <div class="cert-form-grid">
+            <div class="cert-field-group">
+              <label for="inv-mig-username" class="cert-field-label">Username Admin Cloud</label>
+              <input type="text" id="inv-mig-username" class="cert-field-control" autocomplete="username" placeholder="Kosongkan jika sesi Cloud sudah masuk">
+            </div>
+            <div class="cert-field-group">
+              <label for="inv-mig-pin" class="cert-field-label">PIN Admin Cloud</label>
+              <input type="password" id="inv-mig-pin" class="cert-field-control font-mono" inputmode="numeric" autocomplete="current-password" placeholder="PIN Cloud">
+            </div>
+          </div>
+
+          <div class="inv-mig-options">
+            <label class="cert-checkbox-row" for="inv-mig-overwrite-settings">
+              <input type="checkbox" id="inv-mig-overwrite-settings">
+              <span>Timpa pengaturan invoice &amp; profil usaha di Cloud (overwrite_settings)</span>
+            </label>
+            <label class="cert-checkbox-row" for="inv-mig-overwrite-assets">
+              <input type="checkbox" id="inv-mig-overwrite-assets">
+              <span>Timpa logo &amp; TTD di Cloud dengan aset lokal yang valid (overwrite_assets)</span>
+            </label>
+          </div>
+
+          <div class="inv-cloud-actions-row">
+            <button type="submit" id="btn-inv-cloud-migrate" class="btn cert-btn-primary">Migrasi Data Lokal ke Cloud (1-Klik)</button>
+          </div>
+        </form>
+
+        <div id="inv-mig-result-box" class="inv-mig-result-box hidden">
+          <div class="inv-mig-result-header">
+            <strong>Hasil Migrasi ke Cloud D1</strong>
+            <button type="button" id="btn-inv-activate-cloud-now" class="btn cert-btn-primary btn-sm hidden">Aktifkan Mode Cloud Sekarang</button>
+          </div>
+          <div id="inv-mig-result-counts" class="inv-mig-result-counts"></div>
+          <div id="inv-mig-result-warnings" class="cert-status-line warning hidden"></div>
+        </div>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- Native Dialog: Login Cloud Invoice -->
+  <dialog id="dialog-inv-cloud-login" class="cert-settings-dialog inv-compact-dialog" aria-labelledby="inv-cloud-login-title">
+    <div class="modal-header">
+      <h2 id="inv-cloud-login-title" class="modal-title">Login Cloud Invoice</h2>
+      <button type="button" id="btn-close-inv-cloud-login" class="btn-close-modal" aria-label="Tutup login cloud">&times;</button>
+    </div>
+    <form id="form-inv-cloud-login" class="modal-body" novalidate>
+      <div id="inv-cloud-login-status" class="cert-status-line hidden" role="alert"></div>
+      <p id="inv-cloud-login-url-info" class="cert-field-hint">Masuk ke server Cloud Invoice menggunakan akun dan PIN Cloud Anda.</p>
+      <div class="cert-form-grid mt-2">
+        <div class="cert-field-group is-full">
+          <label for="inv-cloud-login-username" class="cert-field-label">Username Cloud</label>
+          <input type="text" id="inv-cloud-login-username" class="cert-field-control" autocomplete="username" placeholder="Masukkan username Cloud" required>
+        </div>
+        <div class="cert-field-group is-full">
+          <label for="inv-cloud-login-pin" class="cert-field-label">PIN Cloud</label>
+          <input type="password" id="inv-cloud-login-pin" class="cert-field-control font-mono" inputmode="numeric" autocomplete="current-password" placeholder="Minimal 4 digit PIN Cloud" required>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-inv-cloud-login" class="btn btn-secondary">Batal</button>
+        <button type="submit" id="btn-submit-inv-cloud-login" class="btn cert-btn-primary">Masuk Cloud</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Dialog: Akun Cloud Invoice & Ubah PIN -->
+  <dialog id="dialog-inv-cloud-users" class="cert-catalog-dialog" aria-labelledby="inv-cloud-users-title">
+    <div class="modal-header">
+      <h2 id="inv-cloud-users-title" class="modal-title">Akun Cloud Invoice &amp; Ubah PIN</h2>
+      <button type="button" id="btn-close-inv-cloud-users" class="btn-close-modal" aria-label="Tutup manajemen akun cloud">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div id="inv-cloud-users-status" class="cert-status-line hidden" role="alert"></div>
+
+      <div class="inv-cloud-session-bar">
+        <span id="inv-cloud-users-whoami" class="cert-field-label">Sesi Cloud aktif</span>
+        <button type="button" id="btn-inv-cloud-logout" class="btn btn-secondary btn-sm">Logout Cloud</button>
+      </div>
+
+      <section class="inv-cloud-panel" aria-labelledby="inv-cloud-mypin-heading">
+        <h3 id="inv-cloud-mypin-heading" class="inv-cloud-section-title">Ubah PIN Cloud Saya</h3>
+        <form id="form-inv-cloud-my-pin" novalidate>
+          <div class="cert-form-grid">
+            <div class="cert-field-group">
+              <label for="inv-cloud-my-current-pin" class="cert-field-label">PIN Cloud Saat Ini</label>
+              <input type="password" id="inv-cloud-my-current-pin" class="cert-field-control font-mono" inputmode="numeric" autocomplete="current-password" placeholder="PIN saat ini" required>
+            </div>
+            <div class="cert-field-group">
+              <label for="inv-cloud-my-new-pin" class="cert-field-label">PIN Cloud Baru (4-12 digit)</label>
+              <input type="password" id="inv-cloud-my-new-pin" class="cert-field-control font-mono" inputmode="numeric" autocomplete="new-password" placeholder="PIN baru" required>
+            </div>
+            <div class="cert-field-group is-full">
+              <label for="inv-cloud-my-confirm-pin" class="cert-field-label">Konfirmasi PIN Cloud Baru</label>
+              <input type="password" id="inv-cloud-my-confirm-pin" class="cert-field-control font-mono" inputmode="numeric" autocomplete="new-password" placeholder="Ulangi PIN baru" required>
+            </div>
+          </div>
+          <div class="inv-cloud-actions-row">
+            <button type="submit" id="btn-inv-cloud-change-my-pin" class="btn cert-btn-primary btn-sm">Simpan PIN Cloud Baru</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="inv-cloud-admin-users-section" class="inv-cloud-panel hidden" aria-labelledby="inv-cloud-admin-users-heading">
+        <div class="inv-cloud-panel-head">
+          <h3 id="inv-cloud-admin-users-heading" class="inv-cloud-section-title">Daftar Akun Cloud (Terpisah dari Akun ERP Lokal)</h3>
+          <button type="button" id="btn-inv-cloud-users-refresh" class="btn btn-secondary btn-sm">Muat Ulang</button>
+        </div>
+
+        <div id="inv-cloud-user-delete-confirm" class="cert-archive-preview-banner hidden">
+          <span id="inv-cloud-user-delete-text"></span>
+          <div class="cert-row-actions">
+            <button type="button" id="btn-inv-cloud-user-del-yes" class="btn btn-danger btn-sm">Ya, Hapus</button>
+            <button type="button" id="btn-inv-cloud-user-del-no" class="btn btn-secondary btn-sm">Batal</button>
+          </div>
+        </div>
+
+        <div class="cert-catalog-layout">
+          <div class="cert-catalog-list-wrap">
+            <div id="inv-cloud-users-list" class="cert-catalog-list"></div>
+          </div>
+          <form id="form-inv-cloud-create-user" class="cert-catalog-form" novalidate>
+            <h4 class="inv-cloud-form-subtitle">Tambah Akun Cloud</h4>
+            <div class="cert-form-grid">
+              <div class="cert-field-group">
+                <label for="inv-cloud-new-username" class="cert-field-label">Username</label>
+                <input type="text" id="inv-cloud-new-username" class="cert-field-control" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="mis. kasir1" required>
+              </div>
+              <div class="cert-field-group">
+                <label for="inv-cloud-new-role" class="cert-field-label">Role</label>
+                <select id="inv-cloud-new-role" class="cert-field-control">
+                  <option value="staff">Staff</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </div>
+              <div class="cert-field-group is-full">
+                <label for="inv-cloud-new-fullname" class="cert-field-label">Nama Lengkap</label>
+                <input type="text" id="inv-cloud-new-fullname" class="cert-field-control" placeholder="Nama lengkap pengguna Cloud" required>
+              </div>
+              <div class="cert-field-group is-full">
+                <label for="inv-cloud-new-pin" class="cert-field-label">PIN Awal (4-12 digit)</label>
+                <input type="password" id="inv-cloud-new-pin" class="cert-field-control font-mono" inputmode="numeric" autocomplete="new-password" placeholder="PIN awal" required>
+              </div>
+            </div>
+            <div class="cert-catalog-form-actions">
+              <button type="submit" id="btn-inv-cloud-create-user" class="btn cert-btn-primary btn-sm">Tambah Akun Cloud</button>
             </div>
           </form>
         </div>

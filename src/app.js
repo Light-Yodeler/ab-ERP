@@ -16,6 +16,35 @@
       .replace(/[\/\\:*?"<>|]/g, '-');
   }
 
+  const mockCloudState = {
+    cloud_enabled: false,
+    cloud_url: 'https://invoice-cloud.example.workers.dev',
+    cloud_connected: false,
+    cloud_user: null,
+    settings: {
+      business_name: 'ANDA BUNGALOWS & RESTAURANT',
+      business_address: 'Jalan Pariwisata Pantai Kuta, Lombok Tengah, NTB',
+      contact_number: 'HP/WhatsApp: +62818-0578-3810',
+      bank_name: 'Bank BRI',
+      bank_account_name: 'Muhammad Syahid Rama',
+      bank_account_number: '0191-0109-2262-508',
+      payment_note: 'Pembayaran dapat dilakukan di tempat atau melalui transfer ke rekening bank berikut:',
+      default_tax_rate: 10,
+      issued_city: 'Kuta',
+      signer_name: 'Agus Sumardi Wijaya',
+      signer_title: 'Manager',
+      signature_mode: 'digital',
+      has_custom_logo: false,
+      has_custom_signature: false,
+      logo_data_uri: '',
+      signature_data_uri: null,
+    },
+    users: [
+      { id: 1, username: 'admin', full_name: 'Administrator', role: 'admin', created_at: '2026-12-01T00:00:00Z', last_login: 'Hari ini' },
+      { id: 2, username: 'staff', full_name: 'Staff Pelaporan', role: 'staff', created_at: '2026-12-01T00:00:00Z', last_login: null },
+    ],
+  };
+
   async function invoke(cmd, args = {}) {
     if (isTauri) {
       return await tauriInvoke(cmd, args);
@@ -412,6 +441,41 @@
         signature_data_uri: null,
       };
     }
+    if (cmd === 'update_invoice_settings') {
+      return {
+        bank_name: args.bankName || 'Bank BRI',
+        bank_account_name: args.bankAccountName || 'Muhammad Syahid Rama',
+        bank_account_number: args.bankAccountNumber || '0191-0109-2262-508',
+        payment_note: args.paymentNote || 'Pembayaran dapat dilakukan di tempat atau melalui transfer ke rekening bank berikut:',
+        default_tax_rate: Number(args.defaultTaxRate ?? 10),
+        issued_city: args.issuedCity || 'Kuta',
+        signer_name: args.signerName || 'Agus Sumardi Wijaya',
+        signer_title: args.signerTitle || 'Manager',
+        signature_mode: args.signatureMode || 'digital',
+        has_custom_logo: false,
+        has_custom_signature: false,
+        logo_data_uri: '',
+        signature_data_uri: null,
+      };
+    }
+    if (cmd === 'get_invoice_catalog_items') {
+      return [];
+    }
+    if (cmd === 'get_invoice_bank_accounts') {
+      return [
+        {
+          id: 1,
+          bank_name: 'Bank BRI',
+          account_name: 'Muhammad Syahid Rama',
+          account_number: '0191-0109-2262-508',
+          is_default: true,
+          updated_at: null,
+        },
+      ];
+    }
+    if (cmd === 'get_invoice_holds') {
+      return [];
+    }
     if (cmd === 'get_next_invoice_no') {
       const romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
       const y = args.year || new Date().getFullYear();
@@ -435,6 +499,147 @@
     }
     if (cmd === 'export_invoice_pdf') {
       return 'Berkas PDF invoice berhasil diekspor (Mode Mock).';
+    }
+    if (cmd === 'auth_logout') {
+      mockCloudState.cloud_connected = false;
+      mockCloudState.cloud_user = null;
+      return null;
+    }
+    if (cmd === 'get_invoice_cloud_status') {
+      return {
+        cloud_enabled: mockCloudState.cloud_enabled,
+        cloud_url: mockCloudState.cloud_url,
+        cloud_connected: mockCloudState.cloud_connected,
+        cloud_user: mockCloudState.cloud_user,
+      };
+    }
+    if (cmd === 'configure_invoice_cloud') {
+      const cleanUrl = String(args.cloudUrl || '').trim().replace(/\/+$/, '');
+      if (args.cloudEnabled && !/^https?:\/\//i.test(cleanUrl)) {
+        throw new Error('URL server Cloud harus diawali http:// atau https://.');
+      }
+      if (!args.cloudEnabled || cleanUrl !== mockCloudState.cloud_url) {
+        mockCloudState.cloud_connected = false;
+        mockCloudState.cloud_user = null;
+      }
+      mockCloudState.cloud_enabled = Boolean(args.cloudEnabled);
+      mockCloudState.cloud_url = cleanUrl;
+      return {
+        cloud_enabled: mockCloudState.cloud_enabled,
+        cloud_url: mockCloudState.cloud_url,
+        cloud_connected: mockCloudState.cloud_connected,
+        cloud_user: mockCloudState.cloud_user,
+      };
+    }
+    if (cmd === 'test_invoice_cloud_connection') {
+      const cleanUrl = String(args.cloudUrl || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(cleanUrl)) {
+        throw new Error('URL server Cloud harus diawali http:// atau https://.');
+      }
+      return { ok: true, service: 'invoice-cloud', version: '2.0.0' };
+    }
+    if (cmd === 'invoice_cloud_login') {
+      const user = mockCloudState.users.find((u) => u.username === String(args.username || '').trim());
+      if (!user || !['123456', '1234'].includes(String(args.pin || ''))) {
+        throw new Error('Username atau PIN Cloud salah.');
+      }
+      mockCloudState.cloud_connected = true;
+      mockCloudState.cloud_user = { ...user };
+      return {
+        cloud_enabled: mockCloudState.cloud_enabled,
+        cloud_url: mockCloudState.cloud_url,
+        cloud_connected: true,
+        cloud_user: { ...user },
+      };
+    }
+    if (cmd === 'invoice_cloud_logout') {
+      mockCloudState.cloud_connected = false;
+      mockCloudState.cloud_user = null;
+      return {
+        cloud_enabled: mockCloudState.cloud_enabled,
+        cloud_url: mockCloudState.cloud_url,
+        cloud_connected: false,
+        cloud_user: null,
+      };
+    }
+    if (cmd === 'get_local_invoice_migration_summary') {
+      return {
+        invoices_count: 0,
+        holds_count: 0,
+        catalog_items_count: 0,
+        bank_accounts_count: 1,
+        sequences_count: 0,
+        users_count: 2,
+        asset_warnings: [],
+      };
+    }
+    if (cmd === 'migrate_local_invoices_to_cloud') {
+      const uname = String(args.username || '').trim();
+      const pin = String(args.pin || '');
+      if (uname && pin) {
+        const user = mockCloudState.users.find((u) => u.username === uname);
+        if (!user || !['123456', '1234'].includes(pin)) {
+          throw new Error('Username atau PIN Cloud salah.');
+        }
+        mockCloudState.cloud_connected = true;
+        mockCloudState.cloud_user = { ...user };
+      } else if (!mockCloudState.cloud_connected) {
+        throw new Error('Username dan PIN Cloud wajib diisi untuk migrasi.');
+      }
+      return {
+        inserted: { users: 0, settings: args.overwriteSettings ? 12 : 0, assets: 0, catalog_items: 0, bank_accounts: 1, sequences: 0, invoices: 0, holds: 0 },
+        skipped: { users: 2, settings: args.overwriteSettings ? 0 : 12, assets: 0, catalog_items: 0, bank_accounts: 0, sequences: 0, invoices: 0, holds: 0 },
+        warnings: [],
+      };
+    }
+    if (cmd === 'get_invoice_cloud_settings') {
+      return { ...mockCloudState.settings };
+    }
+    if (cmd === 'update_invoice_cloud_settings') {
+      mockCloudState.settings = { ...mockCloudState.settings, ...(args.payload || {}) };
+      return { ...mockCloudState.settings };
+    }
+    if (cmd === 'upload_invoice_cloud_asset') {
+      if (args.kind === 'logo') {
+        mockCloudState.settings.has_custom_logo = true;
+      } else {
+        mockCloudState.settings.has_custom_signature = true;
+      }
+      return { ...mockCloudState.settings };
+    }
+    if (cmd === 'clear_invoice_cloud_asset') {
+      if (args.kind === 'logo') {
+        mockCloudState.settings.has_custom_logo = false;
+        mockCloudState.settings.logo_data_uri = '';
+      } else {
+        mockCloudState.settings.has_custom_signature = false;
+        mockCloudState.settings.signature_data_uri = null;
+      }
+      return { ...mockCloudState.settings };
+    }
+    if (cmd === 'invoice_cloud_list_users') {
+      return [...mockCloudState.users];
+    }
+    if (cmd === 'invoice_cloud_create_user') {
+      const p = args.payload || {};
+      const nextId = mockCloudState.users.reduce((m, u) => Math.max(m, u.id), 0) + 1;
+      const created = {
+        id: nextId,
+        username: String(p.username || '').trim(),
+        full_name: String(p.full_name || '').trim(),
+        role: p.role === 'admin' ? 'admin' : 'staff',
+        created_at: new Date().toISOString(),
+        last_login: null,
+      };
+      mockCloudState.users.push(created);
+      return created;
+    }
+    if (cmd === 'invoice_cloud_delete_user') {
+      mockCloudState.users = mockCloudState.users.filter((u) => u.id !== args.id);
+      return null;
+    }
+    if (cmd === 'invoice_cloud_change_pin') {
+      return null;
     }
     throw new Error(`Perintah '${cmd}' belum didukung dalam mode mock.`);
   }
@@ -504,6 +709,15 @@
     invPreviewSeq: 0,
     invPreviewRow: null,
     invLastAutoNights: 1,
+    invCloudStatus: {
+      cloud_enabled: false,
+      cloud_url: '',
+      cloud_connected: false,
+      cloud_user: null,
+    },
+    invCloudSettings: null,
+    invCloudUsers: [],
+    localBusinessName: 'ANDA BUNGALOWS & RESTAURANT',
     // Optimizer Module State
     optFilePath: null,
     optAnalysis: null,
@@ -682,6 +896,7 @@
     if (btnInvSettings) {
       btnInvSettings.classList.toggle('hidden', !isAdmin);
     }
+    updateInvCloudHeaderUI();
     if (state.invInitialized) {
       renderInvoiceHistoryRows();
     }
@@ -777,6 +992,8 @@
       const badgeRole = document.getElementById('badge-role');
       if (badgeName) badgeName.textContent = profile.full_name;
       if (badgeRole) badgeRole.textContent = profile.role;
+
+      await refreshInvCloudStatus();
 
       // Initialize Main ERP views
       await initializeERP();
@@ -3090,12 +3307,15 @@
 
   function applyBusinessNameToUi(businessName) {
     const clean = String(businessName || '').trim() || 'ANDA BUNGALOWS & RESTAURANT';
+    state.localBusinessName = clean;
     const loginSub = document.getElementById('login-biz-subtitle');
     if (loginSub) loginSub.textContent = clean;
     const certNote = document.getElementById('cert-property-note');
     if (certNote) certNote.textContent = `Properti: ${clean.toUpperCase()}`;
     const invNote = document.getElementById('inv-property-note');
-    if (invNote) invNote.textContent = `Properti: ${clean.toUpperCase()}`;
+    if (invNote && !(state.invCloudStatus?.cloud_enabled && state.invCloudStatus?.cloud_connected && state.invCloudSettings?.business_name)) {
+      invNote.textContent = `Properti: ${clean.toUpperCase()}`;
+    }
   }
 
   async function loadSettingsData() {
@@ -5933,6 +6153,9 @@
   }
 
   async function refreshInvCatalogAndBanks({ preferredBank = null } = {}) {
+    if (state.invCloudStatus?.cloud_enabled && !state.invCloudStatus?.cloud_connected) {
+      return;
+    }
     try {
       const [items, banks] = await Promise.all([
         invoke('get_invoice_catalog_items', { itemType: null }),
@@ -5943,15 +6166,22 @@
       populateInvCatalogPickers();
       populateInvBankSelect(preferredBank);
     } catch (err) {
+      await handlePotentialCloudError(err);
       console.warn('Gagal memuat katalog item/bank invoice:', err);
     }
   }
 
   async function refreshInvHolds() {
+    if (state.invCloudStatus?.cloud_enabled && !state.invCloudStatus?.cloud_connected) {
+      state.invHolds = [];
+      renderInvHoldsPanel();
+      return;
+    }
     try {
       state.invHolds = (await invoke('get_invoice_holds')) || [];
       renderInvHoldsPanel();
     } catch (err) {
+      await handlePotentialCloudError(err);
       console.warn('Gagal memuat daftar invoice hold:', err);
     }
   }
@@ -6310,6 +6540,10 @@
     if (!explicitPayload && state.invPreviewRow) {
       return;
     }
+    if (state.invCloudStatus?.cloud_enabled && !state.invCloudStatus?.cloud_connected) {
+      container.innerHTML = '<div class="inv-preview-loading">Login Cloud Invoice diperlukan untuk memuat pratinjau invoice Cloud.</div>';
+      return;
+    }
 
     const seq = ++state.invPreviewSeq;
     if (!container.querySelector('svg')) {
@@ -6324,6 +6558,8 @@
       container.innerHTML = svg;
     } catch (err) {
       if (seq !== state.invPreviewSeq) return;
+      const dropped = await handlePotentialCloudError(err);
+      if (dropped) return;
       container.innerHTML = `<div class="p-4 text-center text-muted">Gagal memuat pratinjau invoice: ${escapeHtml(err)}</div>`;
     }
   }
@@ -6350,6 +6586,7 @@
 
   async function refreshNextInvNoIfAuto() {
     if (state.invEditingId || state.invManualNo) return;
+    if (state.invCloudStatus?.cloud_enabled && !state.invCloudStatus?.cloud_connected) return;
     const issueVal = (document.getElementById('inv-issue-date')?.value || '').trim();
     const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(issueVal);
     const now = new Date();
@@ -6364,6 +6601,7 @@
         scheduleInvPreview(true);
       }
     } catch (err) {
+      await handlePotentialCloudError(err);
       console.warn('Gagal mengambil nomor invoice otomatis:', err);
     }
   }
@@ -6662,6 +6900,7 @@
   async function refreshInvoiceYears() {
     const select = document.getElementById('inv-filter-year');
     if (!select) return;
+    if (state.invCloudStatus?.cloud_enabled && !state.invCloudStatus?.cloud_connected) return;
     try {
       const years = await invoke('get_invoice_years');
       const prev = state.invFilterYear || 'all';
@@ -6679,6 +6918,7 @@
         state.invFilterYear = 'all';
       }
     } catch (err) {
+      await handlePotentialCloudError(err);
       console.warn('Gagal memuat tahun invoice:', err);
     }
   }
@@ -6766,6 +7006,20 @@
     const pageInfo = document.getElementById('inv-page-info');
     const btnPrev = document.getElementById('btn-inv-prev');
     const btnNext = document.getElementById('btn-inv-next');
+
+    if (state.invCloudStatus?.cloud_enabled && !state.invCloudStatus?.cloud_connected) {
+      state.invRows = [];
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted">Mode Cloud aktif. Silakan login Cloud Invoice untuk melihat arsip.</td></tr>';
+      }
+      if (summaryCounts) summaryCounts.textContent = 'Perlu Login Cloud';
+      if (metaEl) metaEl.textContent = 'Sesi Cloud belum masuk';
+      if (pageInfo) pageInfo.textContent = 'Halaman 1 dari 1 (0 data)';
+      if (btnPrev) btnPrev.disabled = true;
+      if (btnNext) btnNext.disabled = true;
+      return;
+    }
+
     if (tbody) {
       tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted">Memuat riwayat invoice dari database...</td></tr>';
     }
@@ -6798,6 +7052,8 @@
       if (btnPrev) btnPrev.disabled = state.invPage <= 1;
       if (btnNext) btnNext.disabled = state.invPage >= state.invTotalPages;
     } catch (err) {
+      const dropped = await handlePotentialCloudError(err);
+      if (dropped) return;
       if (tbody) {
         tbody.innerHTML = `<tr><td colspan="9" class="text-center text-warning">Gagal memuat riwayat invoice: ${escapeHtml(err)}</td></tr>`;
       }
@@ -6806,10 +7062,37 @@
 
   function applyInvSettingsToDialog(cfg) {
     state.invSettings = cfg;
+    const isCloud = Boolean(state.invCloudStatus?.cloud_enabled);
+    if (isCloud && cfg && typeof cfg.business_name === 'string') {
+      state.invCloudSettings = cfg;
+    }
+
+    const cloudProfileSection = document.getElementById('inv-cfg-cloud-profile-section');
+    if (cloudProfileSection) {
+      cloudProfileSection.classList.toggle('hidden', !isCloud);
+    }
+    const logoLabel = document.getElementById('cfg-inv-logo-label');
+    if (logoLabel) {
+      logoLabel.textContent = isCloud
+        ? 'Logo Usaha Cloud Invoice (Maks. 500 KB PNG/JPEG)'
+        : 'Logo Usaha (Berbagi dengan Sertifikat)';
+    }
+    const sigLabel = document.getElementById('cfg-inv-sig-label');
+    if (sigLabel) {
+      sigLabel.textContent = isCloud
+        ? 'TTD & Stempel Cloud Invoice (Maks. 500 KB PNG/JPEG)'
+        : 'TTD & Stempel Digital (Berbagi dengan Sertifikat)';
+    }
+
     const setVal = (id, v) => {
       const el = document.getElementById(id);
       if (el) el.value = v ?? '';
     };
+    if (isCloud) {
+      setVal('cfg-inv-cloud-biz-name', cfg?.business_name || '');
+      setVal('cfg-inv-cloud-biz-addr', cfg?.business_address || '');
+      setVal('cfg-inv-cloud-contact', cfg?.contact_number || '');
+    }
     setVal('cfg-inv-bank', cfg.bank_name || 'Bank BRI');
     setVal('cfg-inv-an', cfg.bank_account_name || 'Muhammad Syahid Rama');
     setVal('cfg-inv-rek', cfg.bank_account_number || '0191-0109-2262-508');
@@ -6821,7 +7104,13 @@
     setVal('cfg-inv-sig-mode', cfg.signature_mode || 'digital');
 
     const logoPreview = document.getElementById('cfg-inv-logo-preview');
-    if (logoPreview && cfg.logo_data_uri) logoPreview.src = cfg.logo_data_uri;
+    if (logoPreview) {
+      if (cfg.logo_data_uri) {
+        logoPreview.src = cfg.logo_data_uri;
+      } else {
+        logoPreview.removeAttribute('src');
+      }
+    }
 
     const sigPreview = document.getElementById('cfg-inv-sig-preview');
     const sigEmpty = document.getElementById('cfg-inv-sig-empty');
@@ -6879,16 +7168,25 @@
     state.invFilterYear = 'all';
     state.invSearch = '';
     state.invPreviewRow = null;
+    state.invCloudStatus = {
+      cloud_enabled: false,
+      cloud_url: '',
+      cloud_connected: false,
+      cloud_user: null,
+    };
+    state.invCloudSettings = null;
+    state.invCloudUsers = [];
 
     cleanupInvoicePrintMode();
     document.getElementById('inv-dirty-badge')?.classList.add('hidden');
     document.getElementById('inv-holds-panel')?.classList.add('hidden');
     document.getElementById('inv-edit-banner')?.classList.add('hidden');
     document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
-    const dlg = document.getElementById('dialog-inv-settings');
-    if (dlg?.open) dlg.close();
-    const catDlg = document.getElementById('dialog-inv-catalog');
-    if (catDlg?.open) catDlg.close();
+    ['dialog-inv-settings', 'dialog-inv-catalog', 'dialog-inv-cloud-sync', 'dialog-inv-cloud-login', 'dialog-inv-cloud-users'].forEach((id) => {
+      const d = document.getElementById(id);
+      if (d?.open) d.close();
+    });
+    updateInvCloudHeaderUI();
     const previewContainer = document.getElementById('inv-preview-container');
     if (previewContainer) previewContainer.innerHTML = '';
     const historyBody = document.getElementById('inv-history-body');
@@ -6914,7 +7212,10 @@
       const cancelled = String(msg).toLowerCase().includes('dibatalkan');
       showInvStatus(msg, cancelled ? 'info' : 'success');
     } catch (err) {
-      showInvStatus(`Gagal mengekspor PDF invoice: ${err}`, 'error');
+      const dropped = await handlePotentialCloudError(err);
+      if (!dropped) {
+        showInvStatus(`Gagal mengekspor PDF invoice: ${err}`, 'error');
+      }
     }
   }
 
@@ -6984,8 +7285,102 @@
       }
     } catch (err) {
       cleanupInvoicePrintMode();
-      showInvStatus(`Gagal mencetak invoice: ${err}`, 'error');
+      const dropped = await handlePotentialCloudError(err);
+      if (!dropped) {
+        showInvStatus(`Gagal mencetak invoice: ${err}`, 'error');
+      }
     }
+  }
+
+  function isCloudUnauthorizedError(err) {
+    return /401|Sesi Cloud/i.test(String(err || ''));
+  }
+
+  function updateInvCloudHeaderUI() {
+    const st = state.invCloudStatus || { cloud_enabled: false, cloud_url: '', cloud_connected: false, cloud_user: null };
+    const isAdmin = isAdminUser();
+    const pill = document.getElementById('inv-cloud-status-pill');
+    const banner = document.getElementById('inv-cloud-login-banner');
+    const btnSync = document.getElementById('btn-inv-cloud-sync');
+    const btnUsers = document.getElementById('btn-inv-cloud-users');
+    const invNote = document.getElementById('inv-property-note');
+
+    if (pill) {
+      pill.classList.remove('is-local', 'is-connected', 'is-disconnected');
+      if (!st.cloud_enabled) {
+        pill.classList.add('is-local');
+        pill.textContent = 'Lokal (Offline)';
+        pill.title = 'Data Invoice tersimpan di SQLite lokal';
+      } else if (st.cloud_connected) {
+        pill.classList.add('is-connected');
+        const who = st.cloud_user?.username ? ` (${st.cloud_user.username})` : '';
+        pill.textContent = `Cloud Terhubung${who}`;
+        pill.title = st.cloud_url ? `Terhubung ke ${st.cloud_url}` : 'Mode Cloud Invoice aktif';
+      } else {
+        pill.classList.add('is-disconnected');
+        pill.textContent = 'Cloud Belum Login';
+        pill.title = st.cloud_url ? `Server: ${st.cloud_url}` : 'Mode Cloud aktif, silakan login Cloud';
+      }
+    }
+
+    if (banner) {
+      banner.classList.toggle('hidden', !(st.cloud_enabled && !st.cloud_connected));
+    }
+    if (btnSync) {
+      btnSync.classList.toggle('hidden', !isAdmin);
+    }
+    if (btnUsers) {
+      btnUsers.classList.toggle('hidden', !(st.cloud_enabled && st.cloud_connected));
+    }
+    if (invNote) {
+      const propName = st.cloud_enabled && st.cloud_connected && state.invCloudSettings?.business_name
+        ? state.invCloudSettings.business_name
+        : (state.localBusinessName || 'ANDA BUNGALOWS & RESTAURANT');
+      invNote.textContent = `Properti: ${String(propName).toUpperCase()}`;
+    }
+  }
+
+  async function refreshInvCloudStatus() {
+    try {
+      const st = await invoke('get_invoice_cloud_status');
+      state.invCloudStatus = st || { cloud_enabled: false, cloud_url: '', cloud_connected: false, cloud_user: null };
+    } catch (err) {
+      console.warn('Gagal memeriksa status Cloud Invoice:', err);
+    }
+    updateInvCloudHeaderUI();
+    return state.invCloudStatus;
+  }
+
+  function clearStaleCloudInvoiceViewState() {
+    state.invRows = [];
+    state.invHolds = [];
+    state.invPreviewRow = null;
+    state.invCloudSettings = null;
+    document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
+    renderInvHoldsPanel();
+    renderInvoiceHistoryRows();
+    const summaryCounts = document.getElementById('inv-summary-counts');
+    if (summaryCounts) summaryCounts.textContent = 'Perlu Login Cloud';
+    const metaEl = document.getElementById('inv-history-meta');
+    if (metaEl) metaEl.textContent = 'Sesi Cloud belum masuk';
+    const previewContainer = document.getElementById('inv-preview-container');
+    if (previewContainer) {
+      previewContainer.innerHTML = '<div class="inv-preview-loading">Login Cloud Invoice diperlukan untuk memuat pratinjau dan arsip Cloud.</div>';
+    }
+    updateInvCloudHeaderUI();
+  }
+
+  async function handlePotentialCloudError(err) {
+    if (!state.invCloudStatus?.cloud_enabled && !isCloudUnauthorizedError(err)) {
+      return false;
+    }
+    const st = await refreshInvCloudStatus();
+    if (st.cloud_enabled && !st.cloud_connected) {
+      clearStaleCloudInvoiceViewState();
+      showInvStatus('Sesi Cloud berakhir atau belum masuk. Silakan klik "Login Cloud Invoice" di atas.', 'warning');
+      return true;
+    }
+    return false;
   }
 
   async function loadInvoicesModuleView() {
@@ -6993,13 +7388,36 @@
     const btnInvSettings = document.getElementById('btn-inv-settings');
     if (btnInvSettings) btnInvSettings.classList.toggle('hidden', !isAdmin);
 
-    if (!state.invInitialized) {
-      try {
-        const cfg = await invoke('get_invoice_settings');
-        applyInvSettingsToDialog(cfg);
-      } catch (err) {
-        console.warn('Gagal memuat pengaturan invoice:', err);
+    const cloudStatus = await refreshInvCloudStatus();
+    if (cloudStatus.cloud_enabled && !cloudStatus.cloud_connected) {
+      if (!state.invInitialized) {
+        resetInvoiceForm({ keepType: false, markClean: false });
+        state.invCleanSnapshot = serializeInvFormSnapshot();
+        state.invInitialized = true;
       }
+      clearStaleCloudInvoiceViewState();
+      return;
+    }
+
+    try {
+      if (cloudStatus.cloud_enabled) {
+        const cloudCfg = await invoke('get_invoice_cloud_settings');
+        state.invCloudSettings = cloudCfg;
+        applyInvSettingsToDialog(cloudCfg);
+        updateInvCloudHeaderUI();
+      } else {
+        state.invCloudSettings = null;
+        const localCfg = await invoke('get_invoice_settings');
+        applyInvSettingsToDialog(localCfg);
+        updateInvCloudHeaderUI();
+      }
+    } catch (err) {
+      const dropped = await handlePotentialCloudError(err);
+      if (dropped) return;
+      console.warn('Gagal memuat pengaturan invoice:', err);
+    }
+
+    if (!state.invInitialized) {
       await Promise.all([refreshInvCatalogAndBanks(), refreshInvHolds()]);
       resetInvoiceForm({ keepType: false, markClean: false });
       state.invCleanSnapshot = serializeInvFormSnapshot();
@@ -7014,6 +7432,9 @@
       }
     } else {
       await Promise.all([refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() }), refreshInvHolds()]);
+      if (!state.invEditingId && !state.invManualNo) {
+        await refreshNextInvNoIfAuto();
+      }
     }
 
     await Promise.all([
@@ -7259,7 +7680,8 @@
         const label = (savedHold.bill_to || '').trim() || 'Draft';
         showInvStatus(`Invoice untuk "${label}" ditahan (Hold). Klik Lanjutkan kapan saja untuk meneruskan.`, 'success');
       } catch (err) {
-        showInvStatus(`Gagal menahan invoice: ${err}`, 'error');
+        const dropped = await handlePotentialCloudError(err);
+        if (!dropped) showInvStatus(`Gagal menahan invoice: ${err}`, 'error');
       }
     });
 
@@ -7297,7 +7719,8 @@
           await refreshInvHolds();
           showInvStatus('Daftar Hold dihapus.', 'info');
         } catch (err) {
-          showInvStatus(`Gagal menghapus Hold: ${err}`, 'error');
+          const dropped = await handlePotentialCloudError(err);
+          if (!dropped) showInvStatus(`Gagal menghapus Hold: ${err}`, 'error');
         }
       }
     });
@@ -7353,6 +7776,7 @@
         populateInvoiceFormFromRow(saved, true);
         await Promise.all([refreshInvHolds(), refreshInvoiceYears(), loadInvoicesHistory()]);
       } catch (err) {
+        await handlePotentialCloudError(err);
         showInvFormError(`Gagal menyimpan invoice: ${err}`);
       } finally {
         invSubmitInFlight = false;
@@ -7450,7 +7874,8 @@
           }
           showInvStatus(`Status invoice ${row.invoice_no} diperbarui.`, 'success');
         } catch (err) {
-          showInvStatus(String(err), 'error');
+          const dropped = await handlePotentialCloudError(err);
+          if (!dropped) showInvStatus(String(err), 'error');
         }
       } else if (action === 'delete') {
         const ok = await appConfirm(
@@ -7472,22 +7897,32 @@
           await Promise.all([refreshInvoiceYears(), loadInvoicesHistory(), refreshInvPreview()]);
           showInvStatus(`Invoice ${row.invoice_no} dihapus dari arsip.`, 'success');
         } catch (err) {
-          showInvStatus(String(err), 'error');
+          const dropped = await handlePotentialCloudError(err);
+          if (!dropped) showInvStatus(String(err), 'error');
         }
       }
     });
 
-    // Admin Settings <dialog>
+    // Admin Settings <dialog> (Branching Local vs Mode Cloud Decision 2A)
     const settingsDialog = document.getElementById('dialog-inv-settings');
     const settingsForm = document.getElementById('form-inv-settings');
 
     document.getElementById('btn-inv-settings')?.addEventListener('click', async () => {
       try {
-        const cfg = await invoke('get_invoice_settings');
+        const st = await refreshInvCloudStatus();
+        if (st.cloud_enabled && !st.cloud_connected) {
+          showInvStatus('Mode Cloud aktif. Silakan login Cloud Invoice terlebih dahulu untuk membuka pengaturan Cloud.', 'warning');
+          document.getElementById('btn-inv-open-cloud-login')?.click();
+          return;
+        }
+        const cfg = st.cloud_enabled
+          ? await invoke('get_invoice_cloud_settings')
+          : await invoke('get_invoice_settings');
         applyInvSettingsToDialog(cfg);
         settingsDialog?.showModal();
       } catch (err) {
-        showInvStatus(`Gagal membuka pengaturan invoice: ${err}`, 'error');
+        const dropped = await handlePotentialCloudError(err);
+        if (!dropped) showInvStatus(`Gagal membuka pengaturan invoice: ${err}`, 'error');
       }
     });
     document.getElementById('btn-close-inv-settings')?.addEventListener('click', () => settingsDialog?.close());
@@ -7502,41 +7937,78 @@
       }
     };
 
+    const syncCloudAssetToInvDialog = async (cloudCfg) => {
+      state.invCloudSettings = cloudCfg;
+      applyInvSettingsToDialog(cloudCfg);
+      updateInvCloudHeaderUI();
+      await refreshInvPreview(state.invPreviewRow ? rowToInvoiceRenderPayload(state.invPreviewRow) : null);
+    };
+
     document.getElementById('btn-cfg-inv-upload-logo')?.addEventListener('click', async () => {
       try {
+        if (state.invCloudStatus?.cloud_enabled) {
+          const cfg = await invoke('upload_invoice_cloud_asset', { kind: 'logo' });
+          if (!cfg) return;
+          await syncCloudAssetToInvDialog(cfg);
+          showInvStatus('Logo Cloud Invoice diperbarui (terpisah dari Sertifikat).', 'success');
+          return;
+        }
         const cfg = await invoke('upload_certificate_asset', { kind: 'logo' });
         if (!cfg) return;
         await syncSharedAssetToInvDialog();
         showInvStatus('Logo invoice & sertifikat diperbarui.', 'success');
       } catch (err) {
+        await handlePotentialCloudError(err);
         appError(String(err), 'Gagal');
       }
     });
     document.getElementById('btn-cfg-inv-reset-logo')?.addEventListener('click', async () => {
       try {
+        if (state.invCloudStatus?.cloud_enabled) {
+          const cfg = await invoke('clear_invoice_cloud_asset', { kind: 'logo' });
+          await syncCloudAssetToInvDialog(cfg);
+          showInvStatus('Logo Cloud Invoice dikembalikan ke logo bawaan.', 'success');
+          return;
+        }
         await invoke('clear_certificate_asset', { kind: 'logo' });
         await syncSharedAssetToInvDialog();
         showInvStatus('Logo dikembalikan ke logo bawaan.', 'success');
       } catch (err) {
+        await handlePotentialCloudError(err);
         appError(String(err), 'Gagal');
       }
     });
     document.getElementById('btn-cfg-inv-upload-sig')?.addEventListener('click', async () => {
       try {
+        if (state.invCloudStatus?.cloud_enabled) {
+          const cfg = await invoke('upload_invoice_cloud_asset', { kind: 'signature' });
+          if (!cfg) return;
+          await syncCloudAssetToInvDialog(cfg);
+          showInvStatus('Gambar TTD/stempel Cloud Invoice diperbarui (terpisah dari Sertifikat).', 'success');
+          return;
+        }
         const cfg = await invoke('upload_certificate_asset', { kind: 'signature' });
         if (!cfg) return;
         await syncSharedAssetToInvDialog();
         showInvStatus('Gambar tanda tangan/stempel diperbarui.', 'success');
       } catch (err) {
+        await handlePotentialCloudError(err);
         appError(String(err), 'Gagal');
       }
     });
     document.getElementById('btn-cfg-inv-clear-sig')?.addEventListener('click', async () => {
       try {
+        if (state.invCloudStatus?.cloud_enabled) {
+          const cfg = await invoke('clear_invoice_cloud_asset', { kind: 'signature' });
+          await syncCloudAssetToInvDialog(cfg);
+          showInvStatus('Gambar TTD/stempel Cloud Invoice dihapus.', 'info');
+          return;
+        }
         await invoke('clear_certificate_asset', { kind: 'signature' });
         await syncSharedAssetToInvDialog();
         showInvStatus('Gambar tanda tangan/stempel dihapus.', 'info');
       } catch (err) {
+        await handlePotentialCloudError(err);
         appError(String(err), 'Gagal');
       }
     });
@@ -7544,18 +8016,44 @@
     settingsForm?.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        const cfg = await invoke('update_invoice_settings', {
-          bankName: document.getElementById('cfg-inv-bank').value.trim(),
-          bankAccountName: document.getElementById('cfg-inv-an').value.trim(),
-          bankAccountNumber: document.getElementById('cfg-inv-rek').value.trim(),
-          paymentNote: document.getElementById('cfg-inv-note').value.trim(),
-          defaultTaxRate: parseFloat(document.getElementById('cfg-inv-tax').value) || 0,
-          issuedCity: document.getElementById('cfg-inv-city').value.trim(),
-          signerName: document.getElementById('cfg-inv-signer').value.trim(),
-          signerTitle: document.getElementById('cfg-inv-title').value.trim(),
-          signatureMode: document.getElementById('cfg-inv-sig-mode').value,
-        });
+        let cfg;
+        if (state.invCloudStatus?.cloud_enabled) {
+          const businessName = document.getElementById('cfg-inv-cloud-biz-name').value.trim();
+          if (!businessName) {
+            appAlert('Nama usaha Cloud Invoice tidak boleh kosong.', 'Periksa Input', 'warning');
+            return;
+          }
+          const payload = {
+            business_name: businessName,
+            business_address: document.getElementById('cfg-inv-cloud-biz-addr').value.trim(),
+            contact_number: document.getElementById('cfg-inv-cloud-contact').value.trim(),
+            bank_name: document.getElementById('cfg-inv-bank').value.trim(),
+            bank_account_name: document.getElementById('cfg-inv-an').value.trim(),
+            bank_account_number: document.getElementById('cfg-inv-rek').value.trim(),
+            payment_note: document.getElementById('cfg-inv-note').value.trim(),
+            default_tax_rate: parseFloat(document.getElementById('cfg-inv-tax').value) || 0,
+            issued_city: document.getElementById('cfg-inv-city').value.trim(),
+            signer_name: document.getElementById('cfg-inv-signer').value.trim(),
+            signer_title: document.getElementById('cfg-inv-title').value.trim(),
+            signature_mode: document.getElementById('cfg-inv-sig-mode').value,
+          };
+          cfg = await invoke('update_invoice_cloud_settings', { payload });
+          state.invCloudSettings = cfg;
+        } else {
+          cfg = await invoke('update_invoice_settings', {
+            bankName: document.getElementById('cfg-inv-bank').value.trim(),
+            bankAccountName: document.getElementById('cfg-inv-an').value.trim(),
+            bankAccountNumber: document.getElementById('cfg-inv-rek').value.trim(),
+            paymentNote: document.getElementById('cfg-inv-note').value.trim(),
+            defaultTaxRate: parseFloat(document.getElementById('cfg-inv-tax').value) || 0,
+            issuedCity: document.getElementById('cfg-inv-city').value.trim(),
+            signerName: document.getElementById('cfg-inv-signer').value.trim(),
+            signerTitle: document.getElementById('cfg-inv-title').value.trim(),
+            signatureMode: document.getElementById('cfg-inv-sig-mode').value,
+          });
+        }
         applyInvSettingsToDialog(cfg);
+        updateInvCloudHeaderUI();
         await refreshInvCatalogAndBanks({ preferredBank: getSelectedInvBankDetails() });
         if (!state.invEditingId) {
           document.getElementById('inv-signature-mode').value = cfg.signature_mode;
@@ -7564,13 +8062,20 @@
         }
         settingsDialog?.close();
         await refreshInvPreview(state.invPreviewRow ? rowToInvoiceRenderPayload(state.invPreviewRow) : null);
-        showInvStatus('Pengaturan default invoice & bank disimpan.', 'success');
+        showInvStatus(
+          state.invCloudStatus?.cloud_enabled
+            ? 'Pengaturan & profil usaha Cloud Invoice disimpan ke Cloudflare D1.'
+            : 'Pengaturan default invoice & bank disimpan.',
+          'success'
+        );
       } catch (err) {
+        await handlePotentialCloudError(err);
         appError(String(err), 'Gagal');
       }
     });
 
     initInvCatalogDialog();
+    initInvCloudDialogs();
   }
 
   function initInvCatalogDialog() {
@@ -7734,6 +8239,7 @@
             setConfirm(null, null);
             showDlgStatus(`Item "${row.name}" dihapus dari katalog.`, 'info');
           } catch (err) {
+            await handlePotentialCloudError(err);
             showDlgStatus(String(err), 'error');
           }
         });
@@ -7767,6 +8273,7 @@
             scheduleInvPreview(true);
             showDlgStatus(`Rekening ${row.bank_name} dihapus.`, 'info');
           } catch (err) {
+            await handlePotentialCloudError(err);
             showDlgStatus(String(err), 'error');
           }
         });
@@ -7789,6 +8296,7 @@
         resetItemForm();
         showDlgStatus(`Item "${saved.name}" disimpan ke katalog.`, 'success');
       } catch (err) {
+        await handlePotentialCloudError(err);
         showDlgStatus(String(err), 'error');
       }
     });
@@ -7807,7 +8315,9 @@
         const saved = await invoke('save_invoice_bank_account', { payload });
         await refreshInvCatalogAndBanks({ preferredBank: saved.is_default ? null : getSelectedInvBankDetails() });
         if (saved.is_default) {
-          const cfg = await invoke('get_invoice_settings').catch(() => null);
+          const cfg = state.invCloudStatus?.cloud_enabled
+            ? await invoke('get_invoice_cloud_settings').catch(() => null)
+            : await invoke('get_invoice_settings').catch(() => null);
           if (cfg) applyInvSettingsToDialog(cfg);
         }
         renderBanksList();
@@ -7815,15 +8325,514 @@
         scheduleInvPreview(true);
         showDlgStatus(`Rekening ${saved.bank_name} (${saved.account_number}) disimpan.`, 'success');
       } catch (err) {
+        await handlePotentialCloudError(err);
         showDlgStatus(String(err), 'error');
       }
+    });
+  }
+
+  function initInvCloudDialogs() {
+    const syncDlg = document.getElementById('dialog-inv-cloud-sync');
+    const loginDlg = document.getElementById('dialog-inv-cloud-login');
+    const usersDlg = document.getElementById('dialog-inv-cloud-users');
+
+    const setStatusLine = (elId, msg, type = 'info') => {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      if (!msg) {
+        el.classList.add('hidden');
+        el.textContent = '';
+        return;
+      }
+      el.className = `cert-status-line ${type}`;
+      el.textContent = msg;
+    };
+
+    const reloadInvoiceAfterCloudStateChange = async () => {
+      state.invPreviewRow = null;
+      document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
+      await loadInvoicesModuleView();
+    };
+
+    // ------------------------------------------------------------------
+    // 1. Cloud Login Dialog
+    // ------------------------------------------------------------------
+    const openCloudLoginDialog = () => {
+      setStatusLine('inv-cloud-login-status', '');
+      const urlInfo = document.getElementById('inv-cloud-login-url-info');
+      const curUrl = state.invCloudStatus?.cloud_url || '';
+      if (urlInfo) {
+        urlInfo.textContent = curUrl
+          ? `Server Cloud Invoice: ${curUrl}`
+          : 'Masuk ke server Cloud Invoice menggunakan akun dan PIN Cloud Anda.';
+      }
+      const userEl = document.getElementById('inv-cloud-login-username');
+      const pinEl = document.getElementById('inv-cloud-login-pin');
+      if (userEl && !userEl.value) {
+        userEl.value = state.currentUser?.username || '';
+      }
+      if (pinEl) pinEl.value = '';
+      loginDlg?.showModal();
+      (userEl?.value ? pinEl : userEl)?.focus();
+    };
+
+    document.getElementById('btn-inv-open-cloud-login')?.addEventListener('click', openCloudLoginDialog);
+    document.getElementById('btn-close-inv-cloud-login')?.addEventListener('click', () => loginDlg?.close());
+    document.getElementById('btn-cancel-inv-cloud-login')?.addEventListener('click', () => loginDlg?.close());
+
+    document.getElementById('form-inv-cloud-login')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const username = (document.getElementById('inv-cloud-login-username')?.value || '').trim();
+      const pin = document.getElementById('inv-cloud-login-pin')?.value || '';
+      if (!username || !pin) {
+        setStatusLine('inv-cloud-login-status', 'Username dan PIN Cloud wajib diisi.', 'warning');
+        return;
+      }
+      const submitBtn = document.getElementById('btn-submit-inv-cloud-login');
+      if (submitBtn) submitBtn.disabled = true;
+      setStatusLine('inv-cloud-login-status', 'Menghubungi server Cloud Invoice...', 'info');
+      try {
+        const st = await invoke('invoice_cloud_login', { username, pin });
+        state.invCloudStatus = st;
+        updateInvCloudHeaderUI();
+        loginDlg?.close();
+        await reloadInvoiceAfterCloudStateChange();
+        showInvStatus(`Berhasil login Cloud Invoice sebagai ${st.cloud_user?.full_name || username}.`, 'success');
+      } catch (err) {
+        setStatusLine('inv-cloud-login-status', String(err), 'error');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // 2. Admin Cloud Sync & 1-Click Migration Dialog
+    // ------------------------------------------------------------------
+    const refreshLocalMigrationSummary = async () => {
+      const warnBox = document.getElementById('inv-mig-asset-warnings');
+      try {
+        const sum = await invoke('get_local_invoice_migration_summary');
+        const setText = (id, val) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = String(val ?? 0);
+        };
+        setText('inv-mig-cnt-invoices', sum.invoices_count);
+        setText('inv-mig-cnt-holds', sum.holds_count);
+        setText('inv-mig-cnt-catalog', sum.catalog_items_count);
+        setText('inv-mig-cnt-banks', sum.bank_accounts_count);
+        setText('inv-mig-cnt-seq', sum.sequences_count);
+        setText('inv-mig-cnt-users', sum.users_count);
+
+        if (warnBox) {
+          if (Array.isArray(sum.asset_warnings) && sum.asset_warnings.length > 0) {
+            warnBox.textContent = `Peringatan aset lokal: ${sum.asset_warnings.join(' | ')}`;
+            warnBox.classList.remove('hidden');
+          } else {
+            warnBox.classList.add('hidden');
+            warnBox.textContent = '';
+          }
+        }
+      } catch (err) {
+        if (warnBox) {
+          warnBox.textContent = `Gagal memuat ringkasan data lokal: ${err}`;
+          warnBox.classList.remove('hidden');
+        }
+      }
+    };
+
+    const syncMigSessionHint = () => {
+      const hint = document.getElementById('inv-mig-session-hint');
+      const st = state.invCloudStatus;
+      if (!hint) return;
+      if (st?.cloud_connected && st?.cloud_user) {
+        hint.textContent = `Sesi Cloud sudah masuk sebagai ${st.cloud_user.username} (${st.cloud_user.role}). Anda dapat langsung klik Migrasi, atau isi kredensial Admin Cloud lain di bawah.`;
+      } else {
+        hint.textContent = 'Isi kredensial Admin Cloud untuk menyalin data invoice, katalog, rekening, akun pengguna, dan aset (maks. 500 KB) ke D1. Modul non-invoice tetap lokal.';
+      }
+    };
+
+    document.getElementById('btn-inv-cloud-sync')?.addEventListener('click', async () => {
+      if (!isAdminUser()) return;
+      setStatusLine('inv-cloud-sync-status', '');
+      document.getElementById('inv-mig-result-box')?.classList.add('hidden');
+      const st = await refreshInvCloudStatus();
+      const urlInput = document.getElementById('inv-cloud-url-input');
+      const enabledChk = document.getElementById('inv-cloud-enabled-toggle');
+      const testRes = document.getElementById('inv-cloud-test-result');
+      if (urlInput) urlInput.value = st.cloud_url || '';
+      if (enabledChk) enabledChk.checked = Boolean(st.cloud_enabled);
+      if (testRes) testRes.textContent = 'Masukkan URL HTTPS Worker Cloudflare lalu klik Uji Koneksi.';
+      const migPin = document.getElementById('inv-mig-pin');
+      if (migPin) migPin.value = '';
+      const migUser = document.getElementById('inv-mig-username');
+      if (migUser && st.cloud_connected && st.cloud_user?.username) {
+        migUser.value = st.cloud_user.username;
+      }
+      syncMigSessionHint();
+      syncDlg?.showModal();
+      await refreshLocalMigrationSummary();
+    });
+
+    document.getElementById('btn-close-inv-cloud-sync')?.addEventListener('click', () => syncDlg?.close());
+    document.getElementById('btn-inv-mig-refresh')?.addEventListener('click', refreshLocalMigrationSummary);
+
+    document.getElementById('btn-inv-cloud-test')?.addEventListener('click', async () => {
+      const cloudUrl = (document.getElementById('inv-cloud-url-input')?.value || '').trim();
+      const testRes = document.getElementById('inv-cloud-test-result');
+      if (!cloudUrl) {
+        setStatusLine('inv-cloud-sync-status', 'Masukkan URL Worker Cloud terlebih dahulu.', 'warning');
+        return;
+      }
+      const btn = document.getElementById('btn-inv-cloud-test');
+      if (btn) btn.disabled = true;
+      setStatusLine('inv-cloud-sync-status', 'Menguji koneksi ke server Cloud...', 'info');
+      try {
+        const health = await invoke('test_invoice_cloud_connection', { cloudUrl });
+        const msg = `Terhubung ke ${health.service || 'invoice-cloud'} v${health.version || '-'}`;
+        if (testRes) testRes.textContent = msg;
+        setStatusLine('inv-cloud-sync-status', `Koneksi berhasil: ${msg}.`, 'success');
+      } catch (err) {
+        if (testRes) testRes.textContent = `Gagal terhubung: ${err}`;
+        setStatusLine('inv-cloud-sync-status', `Uji koneksi gagal: ${err}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('form-inv-cloud-config')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const cloudUrl = (document.getElementById('inv-cloud-url-input')?.value || '').trim();
+      const cloudEnabled = Boolean(document.getElementById('inv-cloud-enabled-toggle')?.checked);
+      const saveBtn = document.getElementById('btn-inv-cloud-save-config');
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const st = await invoke('configure_invoice_cloud', { cloudEnabled, cloudUrl });
+        state.invCloudStatus = st;
+        updateInvCloudHeaderUI();
+        syncMigSessionHint();
+        setStatusLine(
+          'inv-cloud-sync-status',
+          st.cloud_enabled
+            ? `Mode Cloud Invoice diaktifkan (${st.cloud_url}).`
+            : 'Mode Lokal (Offline) diaktifkan untuk modul Invoice.',
+          'success'
+        );
+        await reloadInvoiceAfterCloudStateChange();
+      } catch (err) {
+        setStatusLine('inv-cloud-sync-status', `Gagal menyimpan konfigurasi Cloud: ${err}`, 'error');
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('form-inv-cloud-migrate')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const cloudUrl = (document.getElementById('inv-cloud-url-input')?.value || '').trim();
+      const username = (document.getElementById('inv-mig-username')?.value || '').trim();
+      const pin = document.getElementById('inv-mig-pin')?.value || '';
+      const overwriteSettings = Boolean(document.getElementById('inv-mig-overwrite-settings')?.checked);
+      const overwriteAssets = Boolean(document.getElementById('inv-mig-overwrite-assets')?.checked);
+
+      if (!cloudUrl) {
+        setStatusLine('inv-cloud-sync-status', 'URL Worker Cloud wajib diisi sebelum migrasi.', 'warning');
+        return;
+      }
+
+      const migBtn = document.getElementById('btn-inv-cloud-migrate');
+      if (migBtn) migBtn.disabled = true;
+      setStatusLine('inv-cloud-sync-status', 'Mengirim data invoice lokal ke Cloudflare D1...', 'info');
+      try {
+        const report = await invoke('migrate_local_invoices_to_cloud', {
+          cloudUrl,
+          username,
+          pin,
+          overwriteSettings,
+          overwriteAssets,
+        });
+
+        const ins = report.inserted || {};
+        const skp = report.skipped || {};
+        const rows = [
+          ['Invoice', ins.invoices ?? 0, skp.invoices ?? 0],
+          ['Hold', ins.holds ?? 0, skp.holds ?? 0],
+          ['Katalog', ins.catalog_items ?? 0, skp.catalog_items ?? 0],
+          ['Rekening', ins.bank_accounts ?? 0, skp.bank_accounts ?? 0],
+          ['Urutan Nomor', ins.sequences ?? 0, skp.sequences ?? 0],
+          ['Akun Pengguna', ins.users ?? 0, skp.users ?? 0],
+          ['Pengaturan', ins.settings ?? 0, skp.settings ?? 0],
+          ['Aset Logo/TTD', ins.assets ?? 0, skp.assets ?? 0],
+        ];
+
+        const countsEl = document.getElementById('inv-mig-result-counts');
+        if (countsEl) {
+          countsEl.innerHTML = rows.map(([label, iVal, sVal]) => `
+            <div><strong>${escapeHtml(label)}:</strong> ${escapeHtml(iVal)} masuk, ${escapeHtml(sVal)} dilewati</div>
+          `).join('');
+        }
+        const resWarnEl = document.getElementById('inv-mig-result-warnings');
+        if (resWarnEl) {
+          if (Array.isArray(report.warnings) && report.warnings.length > 0) {
+            resWarnEl.textContent = `Catatan: ${report.warnings.join(' | ')}`;
+            resWarnEl.classList.remove('hidden');
+          } else {
+            resWarnEl.classList.add('hidden');
+            resWarnEl.textContent = '';
+          }
+        }
+
+        const st = await refreshInvCloudStatus();
+        syncMigSessionHint();
+        document.getElementById('inv-mig-result-box')?.classList.remove('hidden');
+        document.getElementById('btn-inv-activate-cloud-now')?.classList.toggle('hidden', Boolean(st.cloud_enabled));
+        setStatusLine('inv-cloud-sync-status', 'Migrasi data lokal ke Cloudflare D1 selesai.', 'success');
+      } catch (err) {
+        setStatusLine('inv-cloud-sync-status', `Migrasi gagal: ${err}`, 'error');
+      } finally {
+        if (migBtn) migBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-inv-activate-cloud-now')?.addEventListener('click', async () => {
+      const cloudUrl = (document.getElementById('inv-cloud-url-input')?.value || '').trim();
+      try {
+        const st = await invoke('configure_invoice_cloud', { cloudEnabled: true, cloudUrl });
+        state.invCloudStatus = st;
+        const enabledChk = document.getElementById('inv-cloud-enabled-toggle');
+        if (enabledChk) enabledChk.checked = true;
+        document.getElementById('btn-inv-activate-cloud-now')?.classList.add('hidden');
+        updateInvCloudHeaderUI();
+        setStatusLine('inv-cloud-sync-status', 'Mode Cloud Invoice aktif. Memuat data dari Cloudflare D1...', 'success');
+        await reloadInvoiceAfterCloudStateChange();
+      } catch (err) {
+        setStatusLine('inv-cloud-sync-status', `Gagal mengaktifkan Mode Cloud: ${err}`, 'error');
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // 3. Cloud Accounts & Change PIN Dialog (Decision 1A)
+    // ------------------------------------------------------------------
+    let pendingCloudUserDelete = null;
+
+    const setCloudUserDeleteConfirm = (text, fn) => {
+      pendingCloudUserDelete = fn || null;
+      const box = document.getElementById('inv-cloud-user-delete-confirm');
+      const txtEl = document.getElementById('inv-cloud-user-delete-text');
+      if (!box) return;
+      if (!text || !fn) {
+        box.classList.add('hidden');
+        return;
+      }
+      if (txtEl) txtEl.textContent = text;
+      box.classList.remove('hidden');
+    };
+
+    const renderCloudUsersList = () => {
+      const listEl = document.getElementById('inv-cloud-users-list');
+      if (!listEl) return;
+      const users = state.invCloudUsers || [];
+      const activeId = state.invCloudStatus?.cloud_user?.id;
+      if (!users.length) {
+        listEl.innerHTML = '<div class="text-muted text-center p-4">Belum ada akun Cloud terdaftar.</div>';
+        return;
+      }
+      listEl.innerHTML = users.map((u) => {
+        const isSelf = activeId && u.id === activeId;
+        return `
+          <div class="cert-catalog-row">
+            <div>
+              <strong>${escapeHtml(u.full_name)}</strong>
+              <div class="text-muted font-mono" style="font-size: 11.5px;">
+                @${escapeHtml(u.username)} · ${escapeHtml(u.role)}${isSelf ? ' · Sesi ini' : ''}
+              </div>
+            </div>
+            <div class="cert-row-actions">
+              <button type="button" class="btn btn-danger btn-sm"
+                data-inv-cloud-del-user="${escapeHtml(u.id)}"
+                ${isSelf ? 'disabled title="Tidak dapat menghapus akun yang sedang aktif"' : ''}>
+                Hapus
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    };
+
+    const loadInvCloudUsersList = async () => {
+      const listEl = document.getElementById('inv-cloud-users-list');
+      if (listEl) {
+        listEl.innerHTML = '<div class="text-muted text-center p-4">Memuat daftar akun Cloud...</div>';
+      }
+      try {
+        const users = await invoke('invoice_cloud_list_users');
+        state.invCloudUsers = Array.isArray(users) ? users : [];
+        renderCloudUsersList();
+      } catch (err) {
+        const dropped = await handlePotentialCloudError(err);
+        if (dropped) {
+          usersDlg?.close();
+          return;
+        }
+        if (listEl) {
+          listEl.innerHTML = `<div class="text-center text-warning p-4">Gagal memuat akun Cloud: ${escapeHtml(err)}</div>`;
+        }
+      }
+    };
+
+    document.getElementById('btn-inv-cloud-users')?.addEventListener('click', async () => {
+      setStatusLine('inv-cloud-users-status', '');
+      setCloudUserDeleteConfirm(null, null);
+      const st = await refreshInvCloudStatus();
+      if (!st.cloud_enabled || !st.cloud_connected) {
+        openCloudLoginDialog();
+        return;
+      }
+
+      const whoEl = document.getElementById('inv-cloud-users-whoami');
+      if (whoEl && st.cloud_user) {
+        whoEl.textContent = `Masuk Cloud sebagai: ${st.cloud_user.full_name} (@${st.cloud_user.username}, ${st.cloud_user.role})`;
+      }
+
+      ['inv-cloud-my-current-pin', 'inv-cloud-my-new-pin', 'inv-cloud-my-confirm-pin', 'inv-cloud-new-username', 'inv-cloud-new-fullname', 'inv-cloud-new-pin'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+
+      const canManageUsers = isAdminUser() && st.cloud_user?.role === 'admin';
+      document.getElementById('inv-cloud-admin-users-section')?.classList.toggle('hidden', !canManageUsers);
+      usersDlg?.showModal();
+      if (canManageUsers) {
+        await loadInvCloudUsersList();
+      }
+    });
+
+    document.getElementById('btn-close-inv-cloud-users')?.addEventListener('click', () => usersDlg?.close());
+    document.getElementById('btn-inv-cloud-users-refresh')?.addEventListener('click', loadInvCloudUsersList);
+    document.getElementById('btn-inv-cloud-user-del-no')?.addEventListener('click', () => setCloudUserDeleteConfirm(null, null));
+    document.getElementById('btn-inv-cloud-user-del-yes')?.addEventListener('click', async () => {
+      if (typeof pendingCloudUserDelete === 'function') {
+        await pendingCloudUserDelete();
+      }
+    });
+
+    document.getElementById('btn-inv-cloud-logout')?.addEventListener('click', async () => {
+      try {
+        const st = await invoke('invoice_cloud_logout');
+        state.invCloudStatus = st;
+        usersDlg?.close();
+        clearStaleCloudInvoiceViewState();
+        showInvStatus('Sesi Cloud Invoice telah keluar. Modul ERP lokal tetap aktif.', 'info');
+      } catch (err) {
+        setStatusLine('inv-cloud-users-status', String(err), 'error');
+      }
+    });
+
+    document.getElementById('form-inv-cloud-my-pin')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const currentPin = document.getElementById('inv-cloud-my-current-pin')?.value || '';
+      const newPin = document.getElementById('inv-cloud-my-new-pin')?.value || '';
+      const confirmPin = document.getElementById('inv-cloud-my-confirm-pin')?.value || '';
+
+      if (!currentPin || newPin.length < 4 || newPin.length > 12) {
+        setStatusLine('inv-cloud-users-status', 'PIN saat ini wajib diisi dan PIN baru harus 4-12 digit.', 'warning');
+        return;
+      }
+      if (newPin !== confirmPin) {
+        setStatusLine('inv-cloud-users-status', 'Konfirmasi PIN Cloud baru tidak cocok.', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('btn-inv-cloud-change-my-pin');
+      if (btn) btn.disabled = true;
+      try {
+        await invoke('invoice_cloud_change_pin', {
+          targetUserId: null,
+          currentPin,
+          newPin,
+        });
+        document.getElementById('inv-cloud-my-current-pin').value = '';
+        document.getElementById('inv-cloud-my-new-pin').value = '';
+        document.getElementById('inv-cloud-my-confirm-pin').value = '';
+        setStatusLine('inv-cloud-users-status', 'PIN Cloud Anda berhasil diperbarui.', 'success');
+      } catch (err) {
+        const dropped = await handlePotentialCloudError(err);
+        if (dropped) {
+          usersDlg?.close();
+          return;
+        }
+        setStatusLine('inv-cloud-users-status', `Gagal mengubah PIN Cloud: ${err}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('form-inv-cloud-create-user')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const username = (document.getElementById('inv-cloud-new-username')?.value || '').trim();
+      const fullName = (document.getElementById('inv-cloud-new-fullname')?.value || '').trim();
+      const role = document.getElementById('inv-cloud-new-role')?.value || 'staff';
+      const pin = (document.getElementById('inv-cloud-new-pin')?.value || '').trim();
+
+      if (!username || !fullName || pin.length < 4 || pin.length > 12) {
+        setStatusLine('inv-cloud-users-status', 'Username, nama lengkap, dan PIN (4-12 digit) wajib diisi.', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('btn-inv-cloud-create-user');
+      if (btn) btn.disabled = true;
+      try {
+        const created = await invoke('invoice_cloud_create_user', {
+          payload: {
+            username,
+            full_name: fullName,
+            role,
+            pin,
+          },
+        });
+        document.getElementById('inv-cloud-new-username').value = '';
+        document.getElementById('inv-cloud-new-fullname').value = '';
+        document.getElementById('inv-cloud-new-pin').value = '';
+        await loadInvCloudUsersList();
+        setStatusLine('inv-cloud-users-status', `Akun Cloud @${created.username} berhasil ditambahkan.`, 'success');
+      } catch (err) {
+        const dropped = await handlePotentialCloudError(err);
+        if (dropped) {
+          usersDlg?.close();
+          return;
+        }
+        setStatusLine('inv-cloud-users-status', `Gagal menambah akun Cloud: ${err}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('inv-cloud-users-list')?.addEventListener('click', (e) => {
+      const delBtn = e.target.closest('[data-inv-cloud-del-user]');
+      if (!delBtn) return;
+      const id = parseInt(delBtn.dataset.invCloudDelUser, 10);
+      const target = (state.invCloudUsers || []).find((u) => u.id === id);
+      if (!target) return;
+      setCloudUserDeleteConfirm(`Hapus akun Cloud "${target.full_name} (@${target.username})"?`, async () => {
+        try {
+          await invoke('invoice_cloud_delete_user', { id: target.id });
+          setCloudUserDeleteConfirm(null, null);
+          await loadInvCloudUsersList();
+          setStatusLine('inv-cloud-users-status', `Akun Cloud @${target.username} dihapus.`, 'info');
+        } catch (err) {
+          const dropped = await handlePotentialCloudError(err);
+          if (dropped) {
+            usersDlg?.close();
+            return;
+          }
+          setStatusLine('inv-cloud-users-status', `Gagal menghapus akun Cloud: ${err}`, 'error');
+        }
+      });
     });
   }
 
   // DOM Content Loaded Entrypoint
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('form').forEach(form => {
-      if (['form-certificate', 'form-cert-filter', 'form-cert-settings', 'form-catalog-dept', 'form-catalog-prog', 'form-invoice', 'form-inv-filter', 'form-inv-settings', 'form-inv-cat-item', 'form-inv-cat-bank'].includes(form.id)) return;
+      if (['form-certificate', 'form-cert-filter', 'form-cert-settings', 'form-catalog-dept', 'form-catalog-prog', 'form-invoice', 'form-inv-filter', 'form-inv-settings', 'form-inv-cat-item', 'form-inv-cat-bank', 'form-inv-cloud-config', 'form-inv-cloud-migrate', 'form-inv-cloud-login', 'form-inv-cloud-my-pin', 'form-inv-cloud-create-user'].includes(form.id)) return;
       form.addEventListener('submit', (e) => e.preventDefault());
     });
     initAuth();
