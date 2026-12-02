@@ -732,4 +732,85 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
     expect(afterDelSig.has_custom_signature).toBe(false);
     expect(afterDelSig.signature_data_uri).toBeNull();
   });
+
+  it("handles concurrent catalog and bank upserts atomically without 500 errors", async () => {
+    const staffToken = await loginAs("staff", "1234");
+    const [c1, c2] = await Promise.all([
+      SELF.fetch("https://example.com/api/catalog", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({
+          id: null,
+          item_type: "room",
+          name: "Concurrent Suite",
+          unit_price: 900_000,
+        }),
+      }),
+      SELF.fetch("https://example.com/api/catalog", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({
+          id: null,
+          item_type: "room",
+          name: "concurrent suite",
+          unit_price: 950_000,
+        }),
+      }),
+    ]);
+    expect([200, 201]).toContain(c1.status);
+    expect([200, 201]).toContain(c2.status);
+
+    const listCat = await SELF.fetch("https://example.com/api/catalog?itemType=room", {
+      headers: { Authorization: `Bearer ${staffToken}` },
+    });
+    expect(listCat.status).toBe(200);
+    const catRows = (await listCat.json()) as CatalogItemRow[];
+    expect(catRows).toHaveLength(1);
+
+    const [b1, b2] = await Promise.all([
+      SELF.fetch("https://example.com/api/banks", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({
+          id: null,
+          bank_name: "Bank Mandiri",
+          account_name: "Anda Bungalows",
+          account_number: "145-00-112233",
+          is_default: true,
+        }),
+      }),
+      SELF.fetch("https://example.com/api/banks", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify({
+          id: null,
+          bank_name: "bank mandiri",
+          account_name: "Anda Bungalows PT",
+          account_number: "145-00-112233",
+          is_default: false,
+        }),
+      }),
+    ]);
+    expect([200, 201]).toContain(b1.status);
+    expect([200, 201]).toContain(b2.status);
+
+    const listBanks = await SELF.fetch("https://example.com/api/banks", {
+      headers: { Authorization: `Bearer ${staffToken}` },
+    });
+    expect(listBanks.status).toBe(200);
+    const bankRows = (await listBanks.json()) as BankAccountRow[];
+    expect(bankRows).toHaveLength(1);
+  });
 });

@@ -125,7 +125,7 @@ pub fn get_cloud_config(state: State<'_, AndroidAppState>) -> Result<PersistedCl
     Ok(get_cloud_config_inner(&state))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_cloud_server_url(
     state: State<'_, AndroidAppState>,
     url: String,
@@ -133,7 +133,7 @@ pub fn set_cloud_server_url(
     set_cloud_server_url_inner(&state, &url)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn test_cloud_connection(
     state: State<'_, AndroidAppState>,
     url: Option<String>,
@@ -141,14 +141,14 @@ pub fn test_cloud_connection(
     test_cloud_connection_inner(&state, url.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_cloud_session(
     state: State<'_, AndroidAppState>,
 ) -> Result<CloudUserProfile, String> {
     restore_cloud_session_inner(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_login(
     state: State<'_, AndroidAppState>,
     username: String,
@@ -157,12 +157,12 @@ pub fn cloud_login(
     cloud_login_inner(&state, &username, &pin)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_logout(state: State<'_, AndroidAppState>) -> Result<(), String> {
     cloud_logout_inner(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_change_pin(
     state: State<'_, AndroidAppState>,
     target_user_id: Option<i64>,
@@ -172,14 +172,14 @@ pub fn cloud_change_pin(
     cloud_change_pin_inner(&state, target_user_id, current_pin.as_deref(), &new_pin)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_list_users(
     state: State<'_, AndroidAppState>,
 ) -> Result<Vec<CloudUserProfile>, String> {
     cloud_list_users_inner(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_create_user(
     state: State<'_, AndroidAppState>,
     payload: CreateUserInput,
@@ -187,7 +187,7 @@ pub fn cloud_create_user(
     cloud_create_user_inner(&state, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cloud_delete_user(state: State<'_, AndroidAppState>, id: i64) -> Result<(), String> {
     cloud_delete_user_inner(&state, id)
 }
@@ -259,7 +259,7 @@ pub fn delete_invoice_inner(state: &AndroidAppState, id: i64) -> Result<(), Stri
     run_authed(state, |client| client.delete_invoice(id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_invoices(
     state: State<'_, AndroidAppState>,
     invoice_type: Option<String>,
@@ -280,7 +280,7 @@ pub fn get_invoices(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_invoice_detail(
     state: State<'_, AndroidAppState>,
     id: i64,
@@ -288,12 +288,12 @@ pub fn get_invoice_detail(
     get_invoice_detail_inner(&state, id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_invoice_years(state: State<'_, AndroidAppState>) -> Result<Vec<String>, String> {
     get_invoice_years_inner(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_next_invoice_no(
     state: State<'_, AndroidAppState>,
     invoice_type: String,
@@ -303,7 +303,7 @@ pub fn get_next_invoice_no(
     get_next_invoice_no_inner(&state, &invoice_type, year, month)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_invoice(
     state: State<'_, AndroidAppState>,
     payload: InvoiceInput,
@@ -311,7 +311,7 @@ pub fn create_invoice(
     create_invoice_inner(&state, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_invoice(
     state: State<'_, AndroidAppState>,
     id: i64,
@@ -320,7 +320,7 @@ pub fn update_invoice(
     update_invoice_inner(&state, id, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_invoice_status(
     state: State<'_, AndroidAppState>,
     id: i64,
@@ -329,7 +329,7 @@ pub fn set_invoice_status(
     set_invoice_status_inner(&state, id, &status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_invoice(state: State<'_, AndroidAppState>, id: i64) -> Result<(), String> {
     delete_invoice_inner(&state, id)
 }
@@ -388,14 +388,14 @@ pub fn delete_invoice_bank_account_inner(state: &AndroidAppState, id: i64) -> Re
     run_authed(state, |client| client.delete_bank(id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_invoice_holds(
     state: State<'_, AndroidAppState>,
 ) -> Result<Vec<InvoiceHoldRow>, String> {
     get_invoice_holds_inner(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_invoice_hold(
     state: State<'_, AndroidAppState>,
     payload: InvoiceHoldInput,
@@ -403,12 +403,12 @@ pub fn save_invoice_hold(
     save_invoice_hold_inner(&state, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_invoice_hold(state: State<'_, AndroidAppState>, id: i64) -> Result<(), String> {
     delete_invoice_hold_inner(&state, id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_invoice_catalog_items(
     state: State<'_, AndroidAppState>,
     item_type: Option<String>,
@@ -416,7 +416,7 @@ pub fn get_invoice_catalog_items(
     get_invoice_catalog_items_inner(&state, item_type.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_invoice_catalog_item(
     state: State<'_, AndroidAppState>,
     payload: InvoiceCatalogItemInput,
@@ -424,7 +424,7 @@ pub fn save_invoice_catalog_item(
     save_invoice_catalog_item_inner(&state, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_invoice_catalog_item(
     state: State<'_, AndroidAppState>,
     id: i64,
@@ -432,14 +432,14 @@ pub fn delete_invoice_catalog_item(
     delete_invoice_catalog_item_inner(&state, id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_invoice_bank_accounts(
     state: State<'_, AndroidAppState>,
 ) -> Result<Vec<InvoiceBankAccountRow>, String> {
     get_invoice_bank_accounts_inner(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_invoice_bank_account(
     state: State<'_, AndroidAppState>,
     payload: InvoiceBankAccountInput,
@@ -447,7 +447,7 @@ pub fn save_invoice_bank_account(
     save_invoice_bank_account_inner(&state, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_invoice_bank_account(
     state: State<'_, AndroidAppState>,
     id: i64,
@@ -503,14 +503,14 @@ pub fn clear_invoice_asset_inner(
     Ok(settings)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_invoice_settings(
     state: State<'_, AndroidAppState>,
 ) -> Result<CloudSettingsResponse, String> {
     get_invoice_settings_inner(&state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_invoice_settings(
     state: State<'_, AndroidAppState>,
     payload: UpdateInvoiceSettingsInput,
@@ -518,7 +518,7 @@ pub fn update_invoice_settings(
     update_invoice_settings_inner(&state, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn upload_invoice_asset(
     state: State<'_, AndroidAppState>,
     kind: String,
@@ -527,7 +527,7 @@ pub fn upload_invoice_asset(
     upload_invoice_asset_inner(&state, &kind, &data_base64)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_invoice_asset(
     state: State<'_, AndroidAppState>,
     kind: String,
@@ -565,7 +565,7 @@ pub fn save_invoice_pdf_to_dir_inner(
     pdf_bridge::save_pdf_to_dir(&temp_path, target_dir, &file_name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_invoice_svg(
     state: State<'_, AndroidAppState>,
     payload: InvoicePreviewInput,
@@ -573,7 +573,7 @@ pub fn preview_invoice_svg(
     preview_invoice_svg_inner(&state, &payload)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_invoice_pdf<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AndroidAppState>,
@@ -583,7 +583,7 @@ pub fn save_invoice_pdf<R: tauri::Runtime>(
     pdf_bridge::save_pdf_to_downloads_file(&app, &temp_path, &file_name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn share_invoice_pdf<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AndroidAppState>,

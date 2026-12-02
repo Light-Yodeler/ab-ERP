@@ -17,7 +17,7 @@ use excel_subset_lib::invoice_cloud_sync::{
     CloudSessionState,
 };
 use invoice_core::models::{
-    CloudSettingsResponse, CreateUserInput, UpdateInvoiceSettingsInput,
+    CloudSettingsResponse, CloudUserProfile, CreateUserInput, UpdateInvoiceSettingsInput,
 };
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
@@ -858,6 +858,63 @@ fn test_mode_cloud_svg_preview_uses_cached_settings_and_cloud_users_crud() {
 
     invoice_cloud_change_pin_inner(&state, Some(2), None, "9999").unwrap();
     invoice_cloud_delete_user_inner(&state, 2).unwrap();
+
+    // Self-PIN change refreshes in-memory token so subsequent calls don't hit 401
+    let (url_self, rx_self, handle_self) = spawn_mock_server(vec![
+        ("200 OK", "{}".to_string()),
+        (
+            "200 OK",
+            serde_json::json!({
+                "token": "fresh-self-token",
+                "user": {
+                    "id": 1,
+                    "username": "admin",
+                    "full_name": "Administrator",
+                    "role": "admin",
+                    "created_at": null,
+                    "last_login": null
+                }
+            })
+            .to_string(),
+        ),
+        (
+            "200 OK",
+            serde_json::to_string(&vec![CloudUserProfile {
+                id: 1,
+                username: "admin".to_string(),
+                full_name: "Administrator".to_string(),
+                role: "admin".to_string(),
+                created_at: None,
+                last_login: None,
+            }])
+            .unwrap(),
+        ),
+    ]);
+    configure_invoice_cloud_inner(&state, true, &url_self).unwrap();
+    {
+        let mut guard = state.cloud_session.lock().unwrap();
+        guard.token = Some("old-self-token".to_string());
+        guard.user = Some(CloudUserProfile {
+            id: 1,
+            username: "admin".to_string(),
+            full_name: "Administrator".to_string(),
+            role: "admin".to_string(),
+            created_at: None,
+            last_login: None,
+        });
+    }
+    invoice_cloud_change_pin_inner(&state, None, Some("123456"), "654321").unwrap();
+    let refreshed_token = state.cloud_session.lock().unwrap().token.clone();
+    assert_eq!(refreshed_token.as_deref(), Some("fresh-self-token"));
+    let _ = invoice_cloud_list_users_inner(&state).unwrap();
+    handle_self.join().unwrap();
+    let self_reqs: Vec<CapturedRequest> = rx_self.try_iter().collect();
+    assert_eq!(self_reqs.len(), 3);
+    assert!(self_reqs[1].method_and_path.starts_with("POST /api/auth/login"));
+    assert!(self_reqs[2]
+        .headers
+        .iter()
+        .any(|(k, v)| k == "authorization" && v == "Bearer fresh-self-token"));
 
     handle.join().unwrap();
     let reqs: Vec<CapturedRequest> = rx.try_iter().collect();

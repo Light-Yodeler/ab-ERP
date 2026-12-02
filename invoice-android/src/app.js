@@ -43,6 +43,7 @@
     archiveYear: 'all',
     archiveYears: [],
     archiveSearchTimer: null,
+    archiveReqSeq: 0,
     selectedDetailRow: null,
 
     // Catalog tab state
@@ -816,18 +817,51 @@
     $('admin-settings-section')?.classList.toggle('hidden', !isAdmin);
   }
 
-  function handleSessionExpired(message) {
+  function clearSessionAndDomState() {
     closeDialog($('archive-detail-modal'));
     closeDialog($('svg-preview-modal'));
     closeDialog($('server-url-modal'));
     state.user = null;
     state.initialized = false;
     state.settings = null;
+    state.editingId = null;
+    state.activeHoldId = null;
     state.holds = [];
     state.catalogItems = [];
     state.banks = [];
     state.users = [];
     state.archiveRows = [];
+    state.archivePage = 1;
+    state.archiveTotalPages = 1;
+    state.archiveSearch = '';
+    state.archiveType = 'all';
+    state.archiveStatus = 'all';
+    state.archiveYear = 'all';
+    state.archiveYears = [];
+    state.archiveReqSeq += 1;
+    state.selectedDetailRow = null;
+    state.previewPayload = null;
+
+    if ($('header-business-name')) $('header-business-name').textContent = 'ANDA BUNGALOWS & RESTAURANT';
+    if ($('header-user-info')) $('header-user-info').textContent = '-';
+    if ($('holds-list')) $('holds-list').innerHTML = '';
+    if ($('archive-list')) $('archive-list').innerHTML = '';
+    if ($('catalog-items-list')) $('catalog-items-list').innerHTML = '';
+    if ($('bank-accounts-list')) $('bank-accounts-list').innerHTML = '';
+    if ($('cloud-users-list')) $('cloud-users-list').innerHTML = '';
+    if ($('archive-search')) $('archive-search').value = '';
+    if ($('archive-filter-type')) $('archive-filter-type').value = 'all';
+    if ($('archive-filter-status')) $('archive-filter-status').value = 'all';
+    if ($('archive-filter-year')) $('archive-filter-year').value = 'all';
+    if ($('cnt-unpaid')) $('cnt-unpaid').textContent = '0';
+    if ($('cnt-dp')) $('cnt-dp').textContent = '0';
+    if ($('cnt-paid')) $('cnt-paid').textContent = '0';
+    if ($('cnt-void')) $('cnt-void').textContent = '0';
+    $('archive-pagination')?.classList.add('hidden');
+  }
+
+  function handleSessionExpired(message) {
+    clearSessionAndDomState();
     showAuthScreen(message, 'error');
   }
 
@@ -857,12 +891,15 @@
     showAppShell();
     try {
       const cfg = await invokeCloud('get_invoice_settings');
+      if (!state.user) return;
       applySettingsToUI(cfg);
     } catch (err) {
+      if (!state.user) return;
       showToast(`Gagal memuat pengaturan Cloud: ${extractErrorMessage(err)}`, 'error');
     }
 
     await Promise.allSettled([loadCatalogAndBanks(), loadHolds()]);
+    if (!state.user) return;
 
     resetInvoiceForm({ keepType: false, markClean: false });
     state.cleanSnapshot = serializeFormSnapshot();
@@ -1833,6 +1870,7 @@
       stateBox.classList.remove('hidden');
     }
 
+    const reqSeq = ++state.archiveReqSeq;
     try {
       const res = await invokeCloud('get_invoices', {
         invoiceType: state.archiveType === 'all' ? null : state.archiveType,
@@ -1842,6 +1880,7 @@
         page: state.archivePage,
         pageSize: state.archivePageSize,
       });
+      if (reqSeq !== state.archiveReqSeq) return;
       state.archiveRows = res.items || [];
       state.archivePage = res.page || 1;
       state.archiveTotalPages = res.total_pages || 1;
@@ -1853,6 +1892,7 @@
 
       renderArchiveList();
     } catch (err) {
+      if (reqSeq !== state.archiveReqSeq) return;
       if (listEl) listEl.innerHTML = '';
       $('archive-pagination')?.classList.add('hidden');
       if (stateBox) {
@@ -2263,8 +2303,7 @@
       if (!(await appConfirm('Keluar dari sesi Cloud Anda Invoice?', 'Keluar Akun', 'Keluar'))) return;
       saveDraftToStorage();
       await rawInvoke('cloud_logout').catch(() => {});
-      state.user = null;
-      state.initialized = false;
+      clearSessionAndDomState();
       showAuthScreen('Anda telah keluar dari akun.', 'info');
     });
 
@@ -2504,6 +2543,9 @@
     // Hold Invoice
     $('btn-hold-invoice')?.addEventListener('click', async () => {
       if (state.editingId) return;
+      const holdBtn = $('btn-hold-invoice');
+      if (holdBtn?.disabled) return;
+      if (holdBtn) holdBtn.disabled = true;
       const payload = collectFormPayload({ forCreate: true });
       const totals = computeClientTotals();
       const draftBlob = collectDraftBlob();
@@ -2522,6 +2564,8 @@
         showToast(`Invoice "${savedHold.bill_to}" disimpan ke antrean Hold.`, 'success');
       } catch (err) {
         showToast(`Gagal menahan invoice: ${extractErrorMessage(err)}`, 'error');
+      } finally {
+        if (holdBtn) holdBtn.disabled = false;
       }
     });
 
@@ -2807,6 +2851,8 @@
 
     $('catalog-item-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+      if (submitBtn?.disabled) return;
       const rawId = $('cat-item-id').value;
       const name = ($('cat-item-name').value || '').trim();
       const price = Number($('cat-item-price').value);
@@ -2814,6 +2860,7 @@
         showToast('Nama item dan harga yang valid wajib diisi.', 'error');
         return;
       }
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await invokeCloud('save_invoice_catalog_item', {
           payload: {
@@ -2828,6 +2875,8 @@
         showToast('Item katalog disimpan.', 'success');
       } catch (err) {
         showToast(extractErrorMessage(err), 'error');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
@@ -2871,6 +2920,8 @@
 
     $('bank-account-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+      if (submitBtn?.disabled) return;
       const rawId = $('bank-edit-id').value;
       const bank_name = ($('bank-name-input').value || '').trim();
       const account_name = ($('bank-account-name-input').value || '').trim();
@@ -2880,6 +2931,7 @@
         showToast('Nama bank, atas nama, dan nomor rekening wajib diisi.', 'error');
         return;
       }
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await invokeCloud('save_invoice_bank_account', {
           payload: {
@@ -2895,6 +2947,8 @@
         showToast('Rekening bank disimpan.', 'success');
       } catch (err) {
         showToast(extractErrorMessage(err), 'error');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
@@ -2990,6 +3044,8 @@
 
     $('change-pin-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+      if (submitBtn?.disabled) return;
       const currentPin = $('pin-current').value;
       const newPin = $('pin-new').value;
       const confirmPin = $('pin-confirm').value;
@@ -3001,6 +3057,7 @@
         showToast('Konfirmasi PIN baru tidak cocok.', 'error');
         return;
       }
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await invokeCloud('cloud_change_pin', {
           targetUserId: null,
@@ -3013,11 +3070,15 @@
         showToast('PIN berhasil diubah. Silakan login ulang dengan PIN baru jika diminta.', 'success');
       } catch (err) {
         showToast(extractErrorMessage(err), 'error');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
     $('cloud-settings-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+      if (submitBtn?.disabled) return;
       const payload = {
         business_name: ($('cfg-biz-name').value || '').trim(),
         business_address: ($('cfg-biz-address').value || '').trim(),
@@ -3032,12 +3093,15 @@
         signer_title: ($('cfg-signer-title').value || '').trim(),
         signature_mode: $('cfg-signature-mode').value || 'digital',
       };
+      if (submitBtn) submitBtn.disabled = true;
       try {
         const updated = await invokeCloud('update_invoice_settings', { payload });
         applySettingsToUI(updated);
         showToast('Pengaturan & profil usaha Cloud disimpan.', 'success');
       } catch (err) {
         showToast(extractErrorMessage(err), 'error');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 
@@ -3070,6 +3134,8 @@
 
     $('create-user-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      const submitBtn = e.currentTarget.querySelector('button[type="submit"]');
+      if (submitBtn?.disabled) return;
       const payload = {
         username: ($('new-user-username').value || '').trim(),
         full_name: ($('new-user-fullname').value || '').trim(),
@@ -3080,6 +3146,7 @@
         showToast('Username, nama lengkap, dan PIN wajib diisi.', 'error');
         return;
       }
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await invokeCloud('cloud_create_user', { payload });
         $('new-user-username').value = '';
@@ -3089,6 +3156,8 @@
         showToast(`Pengguna @${payload.username} ditambahkan.`, 'success');
       } catch (err) {
         showToast(extractErrorMessage(err), 'error');
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
 

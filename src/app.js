@@ -707,6 +707,7 @@
     invCleanSnapshot: '',
     invPreviewTimer: null,
     invPreviewSeq: 0,
+    invHistorySeq: 0,
     invPreviewRow: null,
     invLastAutoNights: 1,
     invCloudStatus: {
@@ -5876,8 +5877,13 @@
   let invPrintFallbackCleanup = null;
 
   function getInvDraftStorageKey() {
-    const user = state.currentUser?.username || 'default';
-    return `anda_erp_inv_draft_${user}`;
+    const localUser = state.currentUser?.username || 'default';
+    if (state.invCloudStatus?.cloud_enabled) {
+      const urlKey = encodeURIComponent(state.invCloudStatus.cloud_url || 'cloud');
+      const cloudUser = state.invCloudStatus.cloud_user?.username || localUser;
+      return `anda_erp_inv_draft_cloud_${urlKey}_${cloudUser}`;
+    }
+    return `anda_erp_inv_draft_local_${localUser}`;
   }
 
   function serializeInvFormSnapshot() {
@@ -7024,6 +7030,7 @@
       tbody.innerHTML = '<tr><td colspan="9" class="text-center text-muted">Memuat riwayat invoice dari database...</td></tr>';
     }
 
+    const reqSeq = ++state.invHistorySeq;
     try {
       const res = await invoke('get_invoices', {
         invoiceType: state.invFilterType || 'all',
@@ -7033,6 +7040,7 @@
         page: state.invPage || 1,
         pageSize: state.invPageSize || 25,
       });
+      if (reqSeq !== state.invHistorySeq) return;
 
       state.invRows = res.items || [];
       state.invPage = res.page || 1;
@@ -7050,8 +7058,9 @@
         pageInfo.textContent = `Halaman ${state.invPage} dari ${state.invTotalPages} (${res.total_count} data)`;
       }
       if (btnPrev) btnPrev.disabled = state.invPage <= 1;
-      if (btnNext) btnNext.disabled = state.invPage >= state.invTotalPages;
+      if (btnNext) btnPrev.disabled = state.invPage >= state.invTotalPages;
     } catch (err) {
+      if (reqSeq !== state.invHistorySeq) return;
       const dropped = await handlePotentialCloudError(err);
       if (dropped) return;
       if (tbody) {
@@ -7354,8 +7363,14 @@
   function clearStaleCloudInvoiceViewState() {
     state.invRows = [];
     state.invHolds = [];
+    state.invCatalogItems = [];
+    state.invBankAccounts = [];
+    state.invEditingId = null;
+    state.invActiveHoldId = null;
     state.invPreviewRow = null;
     state.invCloudSettings = null;
+    state.invInitialized = false;
+    resetInvoiceForm({ keepType: false, markClean: true });
     document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
     renderInvHoldsPanel();
     renderInvoiceHistoryRows();
@@ -7390,11 +7405,6 @@
 
     const cloudStatus = await refreshInvCloudStatus();
     if (cloudStatus.cloud_enabled && !cloudStatus.cloud_connected) {
-      if (!state.invInitialized) {
-        resetInvoiceForm({ keepType: false, markClean: false });
-        state.invCleanSnapshot = serializeInvFormSnapshot();
-        state.invInitialized = true;
-      }
       clearStaleCloudInvoiceViewState();
       return;
     }
@@ -8349,6 +8359,13 @@
     };
 
     const reloadInvoiceAfterCloudStateChange = async () => {
+      state.invInitialized = false;
+      state.invEditingId = null;
+      state.invActiveHoldId = null;
+      state.invCatalogItems = [];
+      state.invBankAccounts = [];
+      state.invRows = [];
+      state.invHolds = [];
       state.invPreviewRow = null;
       document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
       await loadInvoicesModuleView();
@@ -8580,6 +8597,8 @@
           }
         }
 
+        const migPinInput = document.getElementById('inv-mig-pin');
+        if (migPinInput) migPinInput.value = '';
         const st = await refreshInvCloudStatus();
         syncMigSessionHint();
         document.getElementById('inv-mig-result-box')?.classList.remove('hidden');

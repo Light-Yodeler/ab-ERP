@@ -1845,9 +1845,40 @@ pub fn invoice_cloud_change_pin_inner(
     new_pin: &str,
 ) -> Result<(), String> {
     require_authenticated_state(state)?;
+    let (active_cloud_user, cloud_url) = {
+        let (_, url) = load_cloud_mode(state)?;
+        let guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
+        (guard.user.clone(), url)
+    };
+
     run_cloud_authed(state, |client| {
         client.change_pin(target_user_id, current_pin, new_pin)
-    })
+    })?;
+
+    let is_self_change = match (target_user_id, active_cloud_user.as_ref()) {
+        (None, Some(_)) => true,
+        (Some(tid), Some(u)) => tid == u.id,
+        _ => false,
+    };
+
+    if is_self_change {
+        if let Some(u) = active_cloud_user {
+            let reauth = InvoiceCloudClient::new(cloud_url, None)
+                .and_then(|mut c| c.login(&u.username, new_pin));
+            match reauth {
+                Ok(login_resp) => {
+                    let mut guard = state.cloud_session.lock().map_err(|e| e.to_string())?;
+                    guard.token = Some(login_resp.token);
+                    guard.user = Some(login_resp.user);
+                }
+                Err(_) => {
+                    clear_cloud_session(state);
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 // ==========================================

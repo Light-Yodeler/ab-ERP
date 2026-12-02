@@ -689,52 +689,39 @@ catalogRoutes.post("/", async (c) => {
     return c.json(updated);
   }
 
-  const existing = await c.env.DB.prepare(
-    `SELECT id FROM invoice_catalog_items
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO invoice_catalog_items (item_type, name, unit_price, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?4)
+       ON CONFLICT(item_type, name COLLATE NOCASE) DO UPDATE SET
+         name = excluded.name,
+         unit_price = excluded.unit_price,
+         updated_at = excluded.updated_at`
+    )
+      .bind(itemType, name, unitPrice, now)
+      .run();
+  } catch (err) {
+    if (isUniqueError(err)) {
+      throw new AppError(
+        409,
+        `Item '${name}' untuk tipe tersebut sudah ada di katalog.`
+      );
+    }
+    throw err;
+  }
+
+  const saved = await c.env.DB.prepare(
+    `SELECT id, item_type, name, unit_price, updated_at
+     FROM invoice_catalog_items
      WHERE item_type = ?1 AND name = ?2 COLLATE NOCASE
      LIMIT 1`
   )
     .bind(itemType, name)
-    .first<{ id: number }>();
-
-  if (existing) {
-    await c.env.DB.prepare(
-      `UPDATE invoice_catalog_items
-       SET name = ?1, unit_price = ?2, updated_at = ?3
-       WHERE id = ?4`
-    )
-      .bind(name, unitPrice, now, existing.id)
-      .run();
-
-    const updated = await c.env.DB.prepare(
-      `SELECT id, item_type, name, unit_price, updated_at
-       FROM invoice_catalog_items WHERE id = ?1`
-    )
-      .bind(existing.id)
-      .first<InvoiceCatalogItemRow>();
-    if (!updated) {
-      throw new AppError(500, "Gagal membaca item katalog.");
-    }
-    return c.json(updated);
-  }
-
-  const insertRes = await c.env.DB.prepare(
-    `INSERT INTO invoice_catalog_items (item_type, name, unit_price, created_at, updated_at)
-     VALUES (?1, ?2, ?3, ?4, ?4)`
-  )
-    .bind(itemType, name, unitPrice, now)
-    .run();
-
-  const created = await c.env.DB.prepare(
-    `SELECT id, item_type, name, unit_price, updated_at
-     FROM invoice_catalog_items WHERE id = ?1`
-  )
-    .bind(insertRes.meta.last_row_id)
     .first<InvoiceCatalogItemRow>();
-  if (!created) {
+  if (!saved) {
     throw new AppError(500, "Gagal membaca item katalog.");
   }
-  return c.json(created, 201);
+  return c.json(saved, 201);
 });
 
 catalogRoutes.delete("/:id", async (c) => {
@@ -865,14 +852,6 @@ banksRoutes.post("/", async (c) => {
     return c.json(mapBankRow(updated));
   }
 
-  const existingByKey = await c.env.DB.prepare(
-    `SELECT id FROM invoice_bank_accounts
-     WHERE bank_name = ?1 COLLATE NOCASE AND account_number = ?2 COLLATE NOCASE
-     LIMIT 1`
-  )
-    .bind(bankName, accountNumber)
-    .first<{ id: number }>();
-
   const stmts: D1PreparedStatement[] = [];
   if (makeDefault) {
     stmts.push(
@@ -880,29 +859,18 @@ banksRoutes.post("/", async (c) => {
     );
   }
 
-  if (existingByKey) {
-    stmts.push(
-      c.env.DB.prepare(
-        `UPDATE invoice_bank_accounts
-         SET bank_name = ?1, account_name = ?2, account_number = ?3, is_default = ?4, updated_at = ?5
-         WHERE id = ?6`
-      ).bind(
-        bankName,
-        accountName,
-        accountNumber,
-        makeDefault ? 1 : 0,
-        now,
-        existingByKey.id
-      )
-    );
-  } else {
-    stmts.push(
-      c.env.DB.prepare(
-        `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5)`
-      ).bind(bankName, accountName, accountNumber, makeDefault ? 1 : 0, now)
-    );
-  }
+  stmts.push(
+    c.env.DB.prepare(
+      `INSERT INTO invoice_bank_accounts (bank_name, account_name, account_number, is_default, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+       ON CONFLICT(bank_name COLLATE NOCASE, account_number COLLATE NOCASE) DO UPDATE SET
+         bank_name = excluded.bank_name,
+         account_name = excluded.account_name,
+         account_number = excluded.account_number,
+         is_default = excluded.is_default,
+         updated_at = excluded.updated_at`
+    ).bind(bankName, accountName, accountNumber, makeDefault ? 1 : 0, now)
+  );
 
   if (makeDefault) {
     stmts.push(
@@ -914,7 +882,17 @@ banksRoutes.post("/", async (c) => {
     );
   }
 
-  await c.env.DB.batch(stmts);
+  try {
+    await c.env.DB.batch(stmts);
+  } catch (err) {
+    if (isUniqueError(err)) {
+      throw new AppError(
+        409,
+        `Rekening ${bankName} (${accountNumber}) sudah terdaftar.`
+      );
+    }
+    throw err;
+  }
 
   const saved = await c.env.DB.prepare(
     `SELECT id, bank_name, account_name, account_number, is_default, updated_at
@@ -928,7 +906,7 @@ banksRoutes.post("/", async (c) => {
   if (!saved) {
     throw new AppError(500, "Gagal membaca rekening bank.");
   }
-  return c.json(mapBankRow(saved), existingByKey ? 200 : 201);
+  return c.json(mapBankRow(saved), 201);
 });
 
 banksRoutes.delete("/:id", async (c) => {
