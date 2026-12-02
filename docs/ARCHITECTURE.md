@@ -4,27 +4,36 @@
 
 ```mermaid
 flowchart LR
-    A["Pengguna Desktop (Tauri Webview)"] -->|"IPC Commands (JSON)"| B["Tauri Runtime & Core Handler"]
-    B -->|"Rust Services"| C["Modul Bisnis (Tax, Optimizer, Importer, Auth)"]
-    C -->|"rusqlite (WAL Mode)"| D[("Database SQLite Lokal")]
-    C -->|"calamine & umya"| E["File Excel (.xlsx) & Arsip Fisik"]
+    A["Desktop (Tauri Webview)"] -->|"IPC Commands (JSON)"| B["src-tauri & Modul Bisnis Lokal"]
+    B -->|"rusqlite (WAL Mode)"| D[("SQLite Lokal (16 Tabel)")]
+    B -->|"calamine & umya"| E["File Excel (.xlsx) & Arsip Fisik"]
+    B -->|"invoice-core"| C["Kalkulator & Renderer SVG/PDF"]
+    B -->|"InvoiceCloudClient (HTTPS)"| W["invoice-cloud (Cloudflare Workers + Hono)"]
+    M["invoice-android (Anda Invoice)"] -->|"invoice-core + HTTPS"| W
+    W -->|"D1 SQLite (9 Tabel)"| D1[("Cloudflare D1")]
 ```
 
-Aplikasi menggunakan arsitektur desktop Tauri v2. Antarmuka pengguna berbasis HTML5, CSS kustom, dan Vanilla JavaScript berkomunikasi dengan backend Rust melalui IPC invocations bertipe aman. Backend menangani kalkulasi pajak, manipulasi basis data SQLite lokal, pembacaan dan penulisan berkas Excel, serta komputasi rekonsiliasi audit target. Seluruh data disimpan secara lokal pada mesin pengguna tanpa dependensi server awan eksternal.
+Aplikasi desktop menggunakan arsitektur Tauri v2 (`src-tauri` + frontend HTML5, CSS, Vanilla JS). Seluruh modul inti ERP (Pajak Daerah, Form 1 Dinas Pariwisata, Buku Besar, Impor Excel, Audit Target Solver, dan Sertifikat Training) beroperasi 100% lokal di atas basis data SQLite (`rusqlite`, mode WAL).
+
+Untuk modul Invoice (`FEAT-11`), logika perhitungan, penomoran, rendering SVG/PDF A4 Portrait, dan klien HTTP `InvoiceCloudClient` berada pada pustaka bersama `invoice-core/`. Saat pengaturan lokal `invCloudEnabled` bernilai `"0"` (bawaan), tab Invoice desktop membaca dan menulis ke SQLite lokal. Saat `invCloudEnabled` bernilai `"1"` (Mode Cloud), perintah Invoice desktop dan aplikasi pendamping Android (`invoice-android/`) berkomunikasi lewat HTTPS ke backend serverless `invoice-cloud/` (Cloudflare Workers + D1). Dalam Mode Cloud, token sesi Bearer disimpan hanya di memori `AppState.cloud_session` pada desktop (`CONFIG_FILE_NAME` pada Android), seluruh kegagalan jaringan ditolak langsung tanpa fallback ke SQLite lokal, dan respons HTTP `401` otomatis membersihkan sesi Cloud.
 
 ---
 
 ## 2. Konfigurasi Lingkungan & Penyimpanan
 
-Aplikasi menggunakan direktori data lokal terstandarisasi berdasarkan sistem operasi pengguna:
+Aplikasi menggunakan direktori data lokal terstandarisasi dan binding layanan Cloud berikut:
 
 | Parameter | Jalur / Nilai Default | Kegunaan |
 | :--- | :--- | :--- |
-| **Lokasi Database** | `com.andabungalows.erp/laporan_bapenda.sqlite` | Berkas database SQLite utama |
+| **Lokasi Database Desktop** | `com.andabungalows.erp/laporan_bapenda.sqlite` | Berkas database SQLite utama (16 tabel) |
 | **Direktori Arsip** | `com.andabungalows.erp/arsip_excel/` | Salinan fisik berkas spreadsheet yang diimpor |
-| **Aset Sertifikat** | `com.andabungalows.erp/cert_assets/` | Gambar PNG/JPEG kustom untuk logo dan tanda tangan digital opsional |
+| **Aset Sertifikat & Invoice Lokal** | `com.andabungalows.erp/cert_assets/` | Gambar PNG/JPEG kustom untuk logo dan tanda tangan digital lokal |
 | **Mode SQLite** | `PRAGMA journal_mode=WAL` | Menjamin konkurensi baca-tulis tinggi dan crash-safe |
 | **Skema Synchronous** | `PRAGMA synchronous=NORMAL` | Keseimbangan integritas ACID dan kecepatan tulis disk |
+| **Konfigurasi Cloud Desktop** | Kunci `invCloudEnabled`, `invCloudUrl` di tabel `settings` | Mengaktifkan Mode Cloud Invoice (`"0"` / `"1"`) dan menyimpan URL Worker |
+| **Sesi Cloud Desktop** | `AppState.cloud_session` (memori RAM) | Menyimpan Bearer token sementara, profil `CloudUserProfile`, dan cache `CloudSettingsResponse` |
+| **Konfigurasi Cloud Android** | `<app_config_dir>/cloud_config.json` <!-- living-docs-ignore --> | Menyimpan `server_url` dan Bearer token di penyimpanan privat aplikasi Android |
+| **Binding & Secret Worker** | `DB` (D1 `anda-invoice-db`), `JWT_SECRET` (Wrangler secret) | Database D1 9 tabel dan kunci penandatangan token HMAC-SHA256 pada `invoice-cloud/` |
 
 ---
 
@@ -113,6 +122,32 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | `get_invoice_bank_accounts` | `{}` | `Vec<InvoiceBankAccountRow>` | Mengambil daftar rekening bank pembayaran yang tersimpan |
 | `save_invoice_bank_account` | `{ payload }` | `InvoiceBankAccountRow` | Menambah atau memperbarui rekening bank pembayaran invoice |
 | `delete_invoice_bank_account` | `{ id }` | `()` | Menghapus rekening bank pembayaran dari daftar tersimpan |
+| `get_invoice_cloud_status` | `{}` | `InvoiceCloudStatus` | Membaca status aktivasi Mode Cloud, URL Worker, status koneksi, dan profil pengguna Cloud |
+| `configure_invoice_cloud` | `{ cloudEnabled, cloudUrl }` | `InvoiceCloudStatus` | Mengaktifkan/menonaktifkan Mode Cloud Invoice dan menyimpan URL Worker (khusus Admin) |
+| `test_invoice_cloud_connection` | `{ cloudUrl }` | `CloudHealthResponse` | Memeriksa kesehatan endpoint `/api/health` server Cloud sebelum aktivasi atau migrasi |
+| `invoice_cloud_login` | `{ username, pin }` | `InvoiceCloudStatus` | Mengautentikasi akun Cloud ke `/api/auth/login` dan menyimpan token hanya di memori |
+| `invoice_cloud_logout` | `{}` | `InvoiceCloudStatus` | Menghapus token dan cache sesi Cloud di memori tanpa keluar dari ERP lokal |
+| `get_local_invoice_migration_summary` | `{}` | `LocalMigrationSummary` | Menghitung jumlah data invoice lokal dan memeriksa batas ukuran aset <= 512.000 byte (khusus Admin) |
+| `migrate_local_invoices_to_cloud` | `{ cloudUrl, username, pin, overwriteSettings, overwriteAssets }` | `MigrationReport` | Mengekspor data invoice lokal, akun, pengaturan, dan aset valid secara idempoten ke `/api/migration/import` (khusus Admin) |
+| `get_invoice_cloud_settings` | `{}` | `CloudSettingsResponse` | Mengambil profil usaha Cloud, pengaturan default invoice, dan data URI aset logo/TTD dari D1 |
+| `update_invoice_cloud_settings` | `{ payload }` | `CloudSettingsResponse` | Memperbarui profil usaha dan default invoice di D1 secara terpisah dari modul lokal (khusus Admin) |
+| `upload_invoice_cloud_asset` | `{ kind }` | `Option<CloudSettingsResponse>` | Memilih gambar PNG/JPEG <= 512.000 byte dan mengunggah aset `logo` atau `signature` ke D1 (khusus Admin) |
+| `clear_invoice_cloud_asset` | `{ kind }` | `CloudSettingsResponse` | Menghapus aset `logo` atau `signature` di D1 tanpa menyentuh `cert_assets/` lokal (khusus Admin) |
+| `invoice_cloud_list_users` | `{}` | `Vec<CloudUserProfile>` | Mengambil daftar akun pengguna Cloud dari D1 (khusus Admin) |
+| `invoice_cloud_create_user` | `{ payload }` | `CloudUserProfile` | Membuat akun pengguna baru langsung pada backend Cloud (khusus Admin) |
+| `invoice_cloud_delete_user` | `{ id }` | `()` | Menghapus akun pengguna Cloud selain sesi aktif (khusus Admin) |
+| `invoice_cloud_change_pin` | `{ targetUserId?, currentPin?, newPin }` | `()` | Mengubah PIN akun Cloud dan menaikkan `token_version` di D1 (terpisah dari PIN ERP lokal) |
+
+### Kontrak REST API `invoice-cloud` (Cloudflare Workers + Hono)
+
+| Kelompok Endpoint | Rute Utama | Autentikasi / Peran | Kegunaan |
+| :--- | :--- | :--- | :--- |
+| **Kesehatan** | `GET /api/health` | Publik | Memeriksa koneksi `DB` D1 dan mengembalikan versi layanan `anda-invoice-cloud` |
+| **Autentikasi & Akun** | `POST /api/auth/login`, `GET /api/auth/me`, `PUT /api/auth/change-pin`, `GET/POST /api/auth/users`, `DELETE /api/auth/users/:id` | Token Bearer HMAC-SHA256 (`users` CRUD khusus `admin`) | Login PBKDF2-HMAC-SHA512, validasi `token_version`, ganti PIN, dan kelola akun Cloud |
+| **Invoice** | `GET/POST /api/invoices`, `GET /api/invoices/years`, `GET /api/invoices/next-no`, `GET/PUT/DELETE /api/invoices/:id`, `PATCH /api/invoices/:id/status` | Bearer (`PATCH status` & `DELETE` khusus `admin`) | CRUD invoice Kamar/Resto, filter/paginasi, dan penomoran atomik `invoice_sequences` |
+| **Hold, Katalog & Bank** | `GET/POST/PUT/DELETE /api/holds`, `GET/POST/DELETE /api/catalog`, `GET/POST/DELETE /api/banks` | Bearer | Antrean Hold, katalog item Kamar/Resto, dan daftar rekening bank |
+| **Pengaturan & Aset** | `GET/PUT /api/settings`, `PUT/DELETE /api/settings/assets/:kind` | Bearer (`PUT`/`DELETE` khusus `admin`) | Profil usaha & default invoice Cloud, serta aset base64 PNG/JPEG <= 512.000 byte di `invoice_assets` |
+| **Migrasi** | `POST /api/migration/import` | Bearer + `admin` | Impor batch idempoten dari desktop Anda ERP ke 9 tabel D1 |
 
 ---
 
@@ -378,6 +413,17 @@ CREATE TABLE IF NOT EXISTS invoice_bank_accounts (
 );
 ```
 
+### Skema Cloud Cloudflare D1 (`invoice-cloud/migrations/0001_init.sql`, 9 Tabel)
+Database D1 hanya menyimpan data terkait modul Invoice dan akun Cloud (tidak menyimpan `transactions`, `room_reservations`, `import_logs`, maupun `training_certificates`). Selain tabel `users` (dengan kolom `token_version` untuk invalidasi token saat ganti PIN), `invoice_settings`, `invoices`, `invoice_items`, `invoice_sequences`, `invoice_holds`, `invoice_catalog_items`, dan `invoice_bank_accounts` yang strukturnya selaras dengan SQLite lokal, D1 menambahkan tabel `invoice_assets`:
+```sql
+CREATE TABLE IF NOT EXISTS invoice_assets (
+    asset_key TEXT PRIMARY KEY CHECK(asset_key IN ('logo', 'signature')),
+    mime_type TEXT NOT NULL,
+    data_base64 TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+);
+```
+
 ---
 
 ## 5. Architectural Decision Records (ADR)
@@ -417,6 +463,17 @@ CREATE TABLE IF NOT EXISTS invoice_bank_accounts (
 * **Konsekuensi & Trade-off:**
   * Keuntungan: Nol perbedaan tata letak antara pratinjau langsung, PDF cetak, PNG unduhan, dan dialog print sistem; tetap bekerja penuh tanpa internet dan sesuai dengan kebijakan CSP Tauri `default-src 'self'`.
   * Kompromi: Membundel 5 berkas TTF statis dan logo PNG menambah ukuran biner rilis sekitar beberapa ratus kilobyte, namun menjamin presisi cetak permanen lintas versi sistem operasi.
+
+### ADR-06: Sinkronisasi Cloud Khusus Invoice (`invoice-core` + Workers/D1), Penolakan Offline & Isolasi Profil/Akun
+* **Konteks:** Modul Invoice perlu diakses bersama antara Desktop Anda ERP dan aplikasi pendamping Android `Anda Invoice` tanpa mengorbankan sifat 100% offline modul ERP lain (Pajak Daerah, Form 1, Ledger, Optimizer, Sertifikat) dan tanpa menimbulkan konflik urutan nomor `INV/ABR-RM`/`INV/ABR-RST` akibat penulisan offline ganda.
+* **Keputusan:**
+  1. Mengekstrak kalkulasi, penomoran, rendering SVG/PDF A4, dan klien HTTP `InvoiceCloudClient` ke crate bersama `invoice-core/` yang dipakai oleh desktop `src-tauri/` dan aplikasi Android `invoice-android/`.
+  2. Menempatkan backend REST di `invoice-cloud/` (Cloudflare Workers + D1, 9 tabel) dengan penomoran atomik sisi server dan aset gambar inline base64 (`invoice_assets`, batas `512.000` byte) tanpa membutuhkan R2.
+  3. Saat `invCloudEnabled == "1"` di desktop, seluruh perintah Invoice langsung memanggil Worker dan menolak kegagalan jaringan secara eksplisit tanpa fallback diam-diam ke SQLite lokal; token sesi hanya disimpan di memori `AppState.cloud_session` dan dibersihkan otomatis pada respons `401`.
+  4. Memisahkan manajemen Profil Usaha & Aset Cloud di D1 dari `cert_assets/`/`npwpd` lokal, serta memisahkan akun/PIN Cloud dari tabel `users` lokal setelah migrasi awal 1-klik.
+* **Konsekuensi & Trade-off:**
+  * Keuntungan: Nol konflik penomoran invoice lintas perangkat, modul ERP non-invoice tetap berjalan penuh saat internet mati, migrasi data lokal awal ke Cloud aman dijalankan berulang secara idempoten, dan hasil render PDF identik antara Desktop dan Android.
+  * Kompromi: Dalam Mode Cloud, pembuatan/pembaruan invoice di desktop memerlukan koneksi ke Worker Cloudflare; pengguna tetap dapat beralih kembali ke Mode Lokal (`invCloudEnabled = "0"`) kapan saja dari dialog Sinkron Cloud.
 ---
 
 ## 6. Prosedur Operasional & Pemulihan Bencana (Runbook)

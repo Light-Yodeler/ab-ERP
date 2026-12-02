@@ -1,6 +1,6 @@
 {
   "name": "excel-subset-app",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "description": "Aplikasi Desktop Subset-Sum Excel Ultra-Ringan",
   "private": true,
   "type": "module",

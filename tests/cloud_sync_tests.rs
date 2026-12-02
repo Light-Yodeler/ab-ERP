@@ -24,8 +24,11 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::thread;
+
+static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(1);
 
 // Minimal valid 1x1 transparent PNG (67 bytes)
 const VALID_1X1_PNG: &[u8] = &[
@@ -37,9 +40,11 @@ const VALID_1X1_PNG: &[u8] = &[
 ];
 
 fn setup_isolated_env() -> (Connection, PathBuf, PathBuf) {
+    let seq = NEXT_TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
-        "anda_erp_cloud_sync_test_{}_{}",
+        "anda_erp_cloud_sync_test_{}_{}_{}",
         std::process::id(),
+        seq,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

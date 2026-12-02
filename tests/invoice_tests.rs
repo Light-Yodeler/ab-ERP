@@ -5,11 +5,16 @@ use excel_subset_lib::invoice::{
 };
 use rusqlite::Connection;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_INV_TEST_ID: AtomicU64 = AtomicU64::new(1);
 
 fn setup_test_db() -> (Connection, PathBuf) {
+    let seq = NEXT_INV_TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
-        "anda_erp_inv_test_{}_{}",
+        "anda_erp_inv_test_{}_{}_{}",
         std::process::id(),
+        seq,
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
