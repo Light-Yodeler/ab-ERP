@@ -123,6 +123,7 @@
 html, body {
   height: 100%;
   overflow: hidden;
+  overflow: clip;
   overscroll-behavior: none;
   font-family: var(--font-sans);
   font-size: 13.5px;
@@ -334,6 +335,7 @@ html, body {
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  overflow: clip;
 }
 
 .app-header {
@@ -757,6 +759,7 @@ html, body {
    3. Module Views Container & Common Elements
    ========================================================================== */
 .app-main-view {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1700,8 +1703,8 @@ html, body {
   }
 
   html, body {
-    width: 285mm !important;
-    max-width: 285mm !important;
+    width: 100% !important;
+    max-width: none !important;
     background: #ffffff !important;
     color: #000000 !important;
     margin: 0 !important;
@@ -1718,14 +1721,18 @@ html, body {
 
   .modal-backdrop.print-backdrop {
     position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
     background: transparent !important;
     padding: 0 !important;
     display: block !important;
   }
 
   .print-container {
-    width: 285mm !important;
-    max-width: 285mm !important;
+    width: 100% !important;
+    max-width: none !important;
     margin: 0 !important;
     padding: 0 !important;
   }
@@ -1734,11 +1741,9 @@ html, body {
     box-shadow: none !important;
     padding: 0 !important;
     border: none !important;
-    width: 285mm !important;
-    max-width: 285mm !important;
+    width: 100% !important;
+    max-width: none !important;
     box-sizing: border-box !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
   }
 
   .p-body-columns {
@@ -1746,8 +1751,6 @@ html, body {
     flex-direction: row !important;
     gap: 12px !important;
     width: 100% !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
   }
 
   .p-col-left {
@@ -2900,11 +2903,39 @@ dialog.cert-catalog-dialog::backdrop {
   }
 }
 
+#report-print-stage,
 #cert-print-stage {
   display: none;
 }
 
 @media print {
+  html.printing-report,
+  body.printing-report {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.printing-report > :not(#report-print-stage) {
+    display: none !important;
+  }
+
+  body.printing-report #report-print-stage {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.printing-report #report-print-stage svg {
+    width: 100% !important;
+    height: auto !important;
+    display: block !important;
+  }
+
   html.printing-certificate,
   body.printing-certificate {
     width: 100% !important;

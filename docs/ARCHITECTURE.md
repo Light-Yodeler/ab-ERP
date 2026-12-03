@@ -51,7 +51,9 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | `get_available_months` | `{ unit? }` | `Vec<String>` | Mengambil daftar periode bulan yang memiliki transaksi atau data reservasi kamar |
 | `get_tax_recap` | `{ unit, month }` | `TaxRecapReport` | Mengambil data rekapitulasi kalender harian bulanan |
 | `get_tourism_report` | `{ unit, month, roomCapacity? }` | `TourismFormReport` | Menghasilkan statistik Form 1 Dinas Pariwisata (4 minggu, occupied/vacant, negara/daerah asal, rata-rata lama tinggal) |
-| `print_report` | `{ title? }` | `()` | Membuka dialog pencetakan sistem dan menyinkronkan judul |
+| `print_report` | `{ title? }` | `()` | Membuka dialog pencetakan sistem A4 Landscape macOS secara aman dan menyinkronkan judul |
+| `render_tax_report_svg` | `{ unit, month, includeSignatures }` | `String` | Menghasilkan SVG kanonik A4 Landscape laporan pendapatan & pajak Bapenda |
+| `export_tax_report_pdf` | `{ unit, month, includeSignatures }` | `String` | Mengekspor laporan pendapatan PDF vektor A4 Landscape via dialog simpan berkas |
 | `set_window_title` | `{ title }` | `()` | Mengubah judul jendela sistem macOS / desktop |
 | `get_transactions` | `{ unit, month?, search?, page?, pageSize? }` | `TransactionPage` | Mengambil transaksi dengan paginasi dan filter pencarian |
 | `get_room_reservations` | `{ unit?, month?, search?, page?, pageSize? }` | `PaginatedRoomReservations` | Mengambil data rincian reservasi kamar 13 kolom dengan paginasi, filter pencarian, dan ringkasan metrik |
@@ -443,12 +445,14 @@ CREATE TABLE IF NOT EXISTS login_attempts (
   * Keuntungan: Menjamin ketahanan ACID penuh, pemulihan instan saat crash, mendukung backup online tanpa *lock* pembacaan, dan memangkas penggunaan RAM hingga di bawah 35 MB.
   * Kompromi: Memerlukan kompilator C saat membangun biner aplikasi dari kode sumber.
 
-### ADR-02: Sinkronisasi Judul Jendela Native macOS untuk Penamaan Berkas Cetak
-* **Konteks:** Pada macOS WKWebView (Tauri runtime wry), dialog pencetakan lembar kerja (`NSPrintOperation`) mengambil nama usulan penyimpanan PDF dari judul jendela sistem (`NSWindow.title`), bukan dari atribut `document.title` HTML. Hal ini menyebabkan berkas unduhan PDF selalu bernama judul aplikasi default.
-* **Keputusan:** Mengimplementasikan perintah `set_window_title` dan parameter `title` pada `print_report` untuk menyinkronkan judul jendela native secara langsung ke nomor laporan yang telah disanitasi sebelum dialog cetak terbuka, serta mengembalikannya saat dialog ditutup.
+### ADR-02: Sinkronisasi Judul Jendela, Operasi Cetak Native macOS & Ekspor PDF Vektor
+* **Konteks:** Pada macOS WKWebView (Tauri runtime wry), `window.print()` bawaan menyalin tidak terisolasi ke `NSPrintInfo.sharedPrintInfo()`, meninggalkan `frame` `WKPrintingView` bernilai nol (`CGRectZero`), tidak menjaga *guard* terhadap sheet modal yang sedang terbuka, dan mengambil nama PDF bawaan dari `NSWindow.title`. Selain itu, dialog cetak HTML kompleks dengan `overflow-y: auto` dan `beforeprint` IPC dapat memicu beban layout WebKit atau antrean cetak macet.
+* **Keputusan:**
+  1. Memisahkan aksi **Simpan PDF** (`export_tax_report_pdf` berbasis Rust `svg2pdf` tanpa WKWebView Print Panel) dan **Cetak ke Printer** (`render_tax_report_svg` ke `#report-print-stage` / `printing-report` sebelum `print_report`).
+  2. Menangani operasi cetak macOS langsung di `run_print_with_margins()` lewat `window.with_webview()` dengan pengecekan `attachedSheet`, penyalinan `sharedPrintInfo` (orientasi Landscape/Portrait per jenis dokumen, margin, `setHorizontalPagination: Fit`), inisialisasi `view.setFrame(bounds)`, dan mempertahankan `canSpawnSeparateThread = true`.
 * **Konsekuensi & Trade-off:**
-  * Keuntungan: Dialog simpan berkas PDF dan unduhan CSV otomatis menyarankan nama dokumen yang tepat dan bersih tanpa memerlukan intervensi pengetikan manual pengguna.
-  * Kompromi: Karakter pemisah seperti garis miring (`/`) dan titik dua (`:`) harus dinormalisasi menjadi tanda hubung (`-`) agar lolos validasi sistem berkas macOS dan Windows.
+  * Keuntungan: Simpan PDF berlangsung instan (`< 100ms`), dialog cetak macOS tidak macet/hang pada *repeating click*, orientasi `print_invoice` benar-benar Portrait, serta penamaan berkas PDF/CSV tetap bersih otomatis.
+  * Kompromi: Pemeliharaan blok `objc2` FFI di `src-tauri/src/commands.rs` khusus target macOS dan penyediaan fungsi `render_tax_report_svg()` di Rust.
 
 
 ### ADR-03: Dual-Write Atomik untuk Ingesti Berkas Reservasi 13 Kolom

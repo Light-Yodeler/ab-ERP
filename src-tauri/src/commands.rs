@@ -580,50 +580,209 @@ pub fn download_excel_template(unit: Option<String>) -> Result<String, String> {
     ))
 }
 
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgPoint {
+    x: f64,
+    y: f64,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgSize {
+    width: f64,
+    height: f64,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CgRect {
+    origin: CgPoint,
+    size: CgSize,
+}
+
+#[cfg(target_os = "macos")]
+unsafe impl objc2::Encode for CgPoint {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CGPoint",
+        &[objc2::Encoding::Double, objc2::Encoding::Double],
+    );
+}
+
+#[cfg(target_os = "macos")]
+unsafe impl objc2::Encode for CgSize {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CGSize",
+        &[objc2::Encoding::Double, objc2::Encoding::Double],
+    );
+}
+
+#[cfg(target_os = "macos")]
+unsafe impl objc2::Encode for CgRect {
+    const ENCODING: objc2::Encoding =
+        objc2::Encoding::Struct("CGRect", &[CgPoint::ENCODING, CgSize::ENCODING]);
+}
+
 fn run_print_with_margins(
     window: tauri::WebviewWindow,
     title: Option<String>,
     margin_pts: f64,
+    landscape: bool,
 ) -> Result<(), String> {
     if let Some(t) = &title {
         let _ = window.set_title(t);
     }
     #[cfg(target_os = "macos")]
     {
-        use objc2::msg_send;
-        use objc2::runtime::{AnyClass, AnyObject};
-        use std::ffi::CStr;
+        return window
+            .with_webview(move |platform_webview| {
+                use objc2::msg_send;
+                use objc2::rc::Retained;
+                use objc2::runtime::{AnyClass, AnyObject, Sel};
+                use std::ffi::{c_void, CStr};
 
-        if let Ok(cls_name) = CStr::from_bytes_with_nul(b"NSPrintInfo\0") {
-            if let Some(cls) = AnyClass::get(cls_name) {
-                // SAFETY: Running on macOS where AppKit's `NSPrintInfo` class exists;
-                // `sharedPrintInfo` returns an optional shared instance whose `setOrientation:`
-                // and margin selectors accept `isize` (NSInteger) and `f64` (CGFloat).
-                unsafe {
-                    let print_info: Option<&AnyObject> = msg_send![cls, sharedPrintInfo];
-                    if let Some(info) = print_info {
-                        // 1 = NSPaperOrientationLandscape (0 = Portrait)
-                        let _: () = msg_send![info, setOrientation: 1isize];
-                        let _: () = msg_send![info, setLeftMargin: margin_pts];
-                        let _: () = msg_send![info, setRightMargin: margin_pts];
-                        let _: () = msg_send![info, setTopMargin: margin_pts];
-                        let _: () = msg_send![info, setBottomMargin: margin_pts];
-                    }
+                let webview = platform_webview.inner() as *mut AnyObject;
+                let ns_window = platform_webview.ns_window() as *mut AnyObject;
+                if webview.is_null() || ns_window.is_null() {
+                    return;
                 }
-            }
-        }
+
+                let Ok(cls_name) = CStr::from_bytes_with_nul(b"NSPrintInfo\0") else {
+                    return;
+                };
+                let Some(print_info_cls) = AnyClass::get(cls_name) else {
+                    return;
+                };
+
+                // SAFETY: `with_webview` runs this closure on AppKit's main thread.
+                // Guarding `attachedSheet`, copying `sharedPrintInfo`, initializing the
+                // `WKPrintingView` frame, and keeping `canSpawnSeparateThread = true`
+                // prevents WKWebView print deadlocks and `NSPrintOperationExistsException`.
+                unsafe {
+                    let attached: Option<&AnyObject> = msg_send![ns_window, attachedSheet];
+                    if attached.is_some() {
+                        return;
+                    }
+
+                    let shared_info: Option<&AnyObject> = msg_send![print_info_cls, sharedPrintInfo];
+                    let Some(shared) = shared_info else {
+                        return;
+                    };
+                    let copied_ptr: *mut AnyObject = msg_send![shared, copy];
+                    let Some(print_info) = Retained::from_raw(copied_ptr) else {
+                        return;
+                    };
+
+                    // 1 = NSPaperOrientationLandscape, 0 = NSPaperOrientationPortrait
+                    let orientation: isize = if landscape { 1 } else { 0 };
+                    let _: () = msg_send![&*print_info, setOrientation: orientation];
+                    let _: () = msg_send![&*print_info, setLeftMargin: margin_pts];
+                    let _: () = msg_send![&*print_info, setRightMargin: margin_pts];
+                    let _: () = msg_send![&*print_info, setTopMargin: margin_pts];
+                    let _: () = msg_send![&*print_info, setBottomMargin: margin_pts];
+                    // 1 = NSPrintingPaginationModeFit so full document width stays on 1 page
+                    let _: () = msg_send![&*print_info, setHorizontalPagination: 1usize];
+                    let _: () = msg_send![&*print_info, setVerticallyCentered: false];
+
+                    let op: Option<&AnyObject> =
+                        msg_send![webview, printOperationWithPrintInfo: &*print_info];
+                    let Some(print_op) = op else {
+                        return;
+                    };
+
+                    let bounds: CgRect = msg_send![webview, bounds];
+                    let op_view: Option<&AnyObject> = msg_send![print_op, view];
+                    if let Some(view) = op_view {
+                        let _: () = msg_send![view, setFrame: bounds];
+                    }
+                    let _: () = msg_send![print_op, setCanSpawnSeparateThread: true];
+
+                    let nil_delegate: *mut AnyObject = std::ptr::null_mut();
+                    let nil_sel: Option<Sel> = None;
+                    let nil_ctx: *mut c_void = std::ptr::null_mut();
+                    let _: () = msg_send![
+                        print_op,
+                        runOperationModalForWindow: ns_window,
+                        delegate: nil_delegate,
+                        didRunSelector: nil_sel,
+                        contextInfo: nil_ctx
+                    ];
+                }
+            })
+            .map_err(|e| e.to_string());
     }
-    window.print().map_err(|e| e.to_string())
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (margin_pts, landscape);
+        window.print().map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
 pub fn print_report(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
-    run_print_with_margins(window, title, 15.0f64)
+    run_print_with_margins(window, title, 0.0f64, true)
+}
+
+#[tauri::command]
+pub fn render_tax_report_svg(
+    state: State<'_, AppState>,
+    unit: String,
+    month: String,
+    include_signatures: bool,
+) -> Result<String, String> {
+    require_authenticated(&state)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let report = generate_tax_recap(&conn, &unit, &month)?;
+    drop(conn);
+    Ok(crate::tax_report::render_tax_report_svg(
+        &report,
+        include_signatures,
+    ))
+}
+
+#[tauri::command]
+pub fn export_tax_report_pdf(
+    state: State<'_, AppState>,
+    unit: String,
+    month: String,
+    include_signatures: bool,
+) -> Result<String, String> {
+    require_authenticated(&state)?;
+    let report = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        generate_tax_recap(&conn, &unit, &month)?
+    };
+    let doc_part = sanitize_filename_segment(
+        report
+            .document_number
+            .strip_prefix("No:")
+            .unwrap_or(&report.document_number)
+            .trim(),
+    );
+    let default_name = format!("{}.pdf", doc_part);
+
+    let dialog = rfd::FileDialog::new()
+        .add_filter("PDF Document (*.pdf)", &["pdf"])
+        .set_file_name(&default_name)
+        .save_file();
+
+    let Some(target_path) = dialog else {
+        return Ok("Ekspor dibatalkan oleh pengguna.".to_string());
+    };
+
+    crate::tax_report::export_tax_report_pdf(&report, include_signatures, &target_path)?;
+    Ok(format!(
+        "Laporan PDF berhasil disimpan ke: {}",
+        target_path.display()
+    ))
 }
 
 #[tauri::command]
 pub fn print_certificate(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
-    run_print_with_margins(window, title, 0.0f64)
+    run_print_with_margins(window, title, 0.0f64, true)
 }
 
 #[tauri::command]
@@ -2057,7 +2216,7 @@ pub fn export_invoice_pdf(
 
 #[tauri::command]
 pub fn print_invoice(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
-    run_print_with_margins(window, title, 0.0f64)
+    run_print_with_margins(window, title, 0.0f64, false)
 }
 
 #[tauri::command]

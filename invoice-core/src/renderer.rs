@@ -177,7 +177,7 @@ fn is_safe_raster_data_uri(uri: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
 }
 
-fn escape_xml(input: &str) -> String {
+pub fn escape_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     for ch in input.chars() {
         match ch {

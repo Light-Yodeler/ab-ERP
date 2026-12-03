@@ -8,10 +8,15 @@ Kategori yang dipakai: `Added` (fitur baru), `Changed` (perilaku berubah), `Fixe
 
 ## [Unreleased]
 
+### Added
+* **Ekspor PDF Vektor Native Laporan Pendapatan (`FEAT-03`)** (`src-tauri/src/tax_report.rs`, `src-tauri/src/commands.rs`, `src-tauri/src/lib.rs`, `invoice-core/src/renderer.rs`, `src/index.html`, `src/app.js`): Menambahkan `render_tax_report_svg()`, `render_tax_report_pdf_bytes()`, serta perintah IPC `render_tax_report_svg` dan `export_tax_report_pdf` yang dihubungkan ke tombol **Simpan PDF** (`#btn-export-report-pdf`) pada modal *Cetak Formulir Resmi* (Bungalows & Restaurant) lengkap dengan opsi kolom tanda tangan.
+
 ### Changed
 * **Pemisahan Kolom DP (`down_payment`) dan Pelunasan (`settlement_amount`) pada Invoice (`FEAT-11`)** (`invoice-core/src/models.rs`, `invoice-core/src/calculator.rs`, `invoice-core/src/renderer.rs`, `src-tauri/src/db.rs`, `invoice-cloud/migrations/0003_invoice_settlement.sql`, `invoice-cloud/src/calculator.ts`, `invoice-cloud/src/routes/invoices.ts`, `invoice-cloud/src/routes/migration.ts`, `src/index.html`, `src/app.js`, `invoice-android/src/index.html`, `invoice-android/src/app.js`): Memisahkan pencatatan Uang Muka (DP) dari Pelunasan penuh/akhir di SQLite, Cloudflare D1 (beserta backfill otomatis invoice lunas penuh lama), Worker API, renderer SVG/PDF (`Down Payment` + `Settlement` / `Amount Paid`), Desktop UI, dan Android UI sehingga tombol **Tandai Lunas** mengisi kolom **Pelunasan** sebesar `Total - DP` tanpa menimpa DP.
 
 ### Fixed
+* **Navbar Hilang Saat Fokus/Scroll di Menu Invoice & Sertifikat (`src/style.css`)**: Menambahkan `position: relative` pada `.app-main-view` agar elemen `.visually-hidden` (`position: absolute`) tetap terkurung di dalam kontainer utama, serta menambahkan `overflow: clip` (dengan fallback `overflow: hidden`) pada `html, body` dan `.app-layout` agar pemanggilan `.focus()` / `.scrollIntoView()` tidak pernah menggulir viewport akar dan mendorong `.app-header` keluar layar.
+* **Perbaikan Hang / Force-Close Dialog Cetak macOS WKWebView & Orientasi Invoice (`src-tauri/src/commands.rs`, `src/index.html`, `src/style.css`, `src/app.js`)**: Mengganti panggilan `window.print()` bawaan `wry` pada macOS di `run_print_with_margins()` dengan `window.with_webview()` yang menyalin `sharedPrintInfo` (Landscape untuk laporan/sertifikat dan Portrait untuk `print_invoice`), memeriksa `attachedSheet`, mengatur `frame` pada `WKPrintingView`, dan menjaga `canSpawnSeparateThread = true`; memindahkan pencetakan laporan ke `#report-print-stage` (`body.printing-report`), menghilangkan IPC `set_window_title` re-entrant di `beforeprint`, serta memperbaiki aturan `@media print` `.print-backdrop`.
 * **Scroll Containment macOS WKWebView (`src/style.css`)**: Mengunci `overflow: hidden` dan `overscroll-behavior: none` pada root `html, body` serta menambahkan `min-height: 0` dan `overscroll-behavior` containment pada `.app-main-view` dan `.modal-body` untuk mencegah layar terpotong horizontal saat *fast momentum scroll* di macOS.
 
 ---

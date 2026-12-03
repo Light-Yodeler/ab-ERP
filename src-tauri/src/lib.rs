@@ -65,6 +65,8 @@ pub fn run() {
             get_tax_recap,
             get_tourism_report,
             print_report,
+            render_tax_report_svg,
+            export_tax_report_pdf,
             set_window_title,
             preview_import_file,
             import_excel_file,

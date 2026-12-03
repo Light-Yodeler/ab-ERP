@@ -118,6 +118,12 @@
         daily_items: items,
       };
     }
+    if (cmd === 'render_tax_report_svg') {
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="210mm" viewBox="0 0 297 210"><rect width="297" height="210" fill="#fff"/></svg>';
+    }
+    if (cmd === 'export_tax_report_pdf') {
+      return 'Laporan PDF berhasil disimpan ke: /tmp/Anda_Report_Mock.pdf';
+    }
     if (cmd === 'get_transactions') {
       return {
         items: [
@@ -3413,29 +3419,137 @@
       });
     });
 
+    let reportPrintFallbackCleanup = null;
+    let isReportPrintInFlight = false;
+    function cleanupReportPrintMode() {
+      const dynStyle = document.getElementById('report-dynamic-page-style');
+      const isActive =
+        document.documentElement.classList.contains('printing-report') ||
+        document.body.classList.contains('printing-report') ||
+        Boolean(dynStyle) ||
+        Boolean(reportPrintFallbackCleanup);
+      if (!isActive) return;
+
+      if (reportPrintFallbackCleanup) {
+        const dispose = reportPrintFallbackCleanup;
+        reportPrintFallbackCleanup = null;
+        dispose();
+      }
+      document.documentElement.classList.remove('printing-report');
+      document.body.classList.remove('printing-report');
+      if (dynStyle) dynStyle.remove();
+      const stage = document.getElementById('report-print-stage');
+      if (stage) stage.innerHTML = '';
+    }
+
+    const btnExportReportPdf = document.getElementById('btn-export-report-pdf');
+    if (btnExportReportPdf) {
+      btnExportReportPdf.addEventListener('click', async () => {
+        if (!state.currentRecap || btnExportReportPdf.disabled) return;
+        const r = state.currentRecap;
+        const includeSignatures = Boolean(document.getElementById('chk-toggle-signatures')?.checked);
+        const origHtml = btnExportReportPdf.innerHTML;
+        btnExportReportPdf.disabled = true;
+        btnExportReportPdf.textContent = 'Membuat PDF...';
+        try {
+          const msg = await invoke('export_tax_report_pdf', {
+            unit: r.unit,
+            month: r.month,
+            includeSignatures,
+          });
+          if (msg && !String(msg).toLowerCase().includes('dibatalkan')) {
+            await appSuccess(msg, 'PDF Tersimpan');
+          }
+        } catch (err) {
+          await appError(`Gagal menyimpan laporan PDF: ${err}`, 'Gagal');
+        } finally {
+          btnExportReportPdf.disabled = false;
+          btnExportReportPdf.innerHTML = origHtml;
+        }
+      });
+    }
+
     const btnTriggerPrint = document.getElementById('btn-trigger-print');
     if (btnTriggerPrint) {
       btnTriggerPrint.addEventListener('click', async () => {
+        if (isReportPrintInFlight || !state.currentRecap) return;
+        isReportPrintInFlight = true;
+        const origHtml = btnTriggerPrint.innerHTML;
+        btnTriggerPrint.disabled = true;
+        btnTriggerPrint.textContent = 'Menyiapkan Cetak...';
+
         cleanupCertificatePrintMode();
         cleanupInvoicePrintMode();
-        const docNum = state.currentRecap?.document_number;
-        const reportTitle = getCleanReportFileName(docNum) || document.title;
+        cleanupReportPrintMode();
+
+        const r = state.currentRecap;
+        const includeSignatures = Boolean(document.getElementById('chk-toggle-signatures')?.checked);
+        const reportTitle = getCleanReportFileName(r.document_number) || document.title;
         document.title = reportTitle;
+
         try {
           if (isTauri) {
+            const svg = await invoke('render_tax_report_svg', {
+              unit: r.unit,
+              month: r.month,
+              includeSignatures,
+            });
+            const stage = document.getElementById('report-print-stage');
+            if (stage && svg) {
+              stage.innerHTML = svg;
+              const pageStyle = document.createElement('style');
+              pageStyle.id = 'report-dynamic-page-style';
+              pageStyle.textContent = '@media print { @page { size: 297mm 210mm; margin: 0; } }';
+              document.head.appendChild(pageStyle);
+              document.documentElement.classList.add('printing-report');
+              document.body.classList.add('printing-report');
+
+              const mql = window.matchMedia ? window.matchMedia('print') : null;
+              const onMediaChange = (e) => {
+                if (!e.matches) cleanupReportPrintMode();
+              };
+              const onWindowFocus = () => cleanupReportPrintMode();
+              let focusTimer = null;
+              if (mql?.addEventListener) mql.addEventListener('change', onMediaChange);
+              reportPrintFallbackCleanup = () => {
+                if (focusTimer) {
+                  clearTimeout(focusTimer);
+                  focusTimer = null;
+                }
+                window.removeEventListener('focus', onWindowFocus);
+                if (mql?.removeEventListener) mql.removeEventListener('change', onMediaChange);
+              };
+
+              await invoke('print_report', { title: reportTitle });
+
+              if (reportPrintFallbackCleanup) {
+                focusTimer = setTimeout(() => {
+                  if (document.body.classList.contains('printing-report')) {
+                    window.addEventListener('focus', onWindowFocus, { once: true });
+                  }
+                }, 300);
+              }
+              return;
+            }
             await invoke('print_report', { title: reportTitle });
           } else {
             window.print();
           }
         } catch (err) {
-          console.warn('Fallback print:', err);
-          window.print();
+          cleanupReportPrintMode();
+          console.warn('Print report error:', err);
+          await appError(`Gagal membuka dialog cetak: ${err}`, 'Gagal');
+        } finally {
+          isReportPrintInFlight = false;
+          btnTriggerPrint.disabled = false;
+          btnTriggerPrint.innerHTML = origHtml;
         }
       });
     }
 
     window.addEventListener('beforeprint', () => {
       if (
+        document.body.classList.contains('printing-report') ||
         document.body.classList.contains('printing-certificate') ||
         document.body.classList.contains('printing-invoice')
       ) {
@@ -3443,15 +3557,23 @@
       }
       const docNum = state.currentRecap?.document_number;
       if (docNum) {
-        const cleanTitle = getCleanReportFileName(docNum);
-        document.title = cleanTitle;
-        if (isTauri) {
-          invoke('set_window_title', { title: cleanTitle }).catch(() => {});
-        }
+        document.title = getCleanReportFileName(docNum);
       }
     });
 
     window.addEventListener('afterprint', () => {
+      if (
+        document.documentElement.classList.contains('printing-report') ||
+        document.body.classList.contains('printing-report')
+      ) {
+        cleanupReportPrintMode();
+        const modal = document.getElementById('modal-print');
+        const docNum = state.currentRecap?.document_number;
+        if (modal && !modal.classList.contains('hidden') && docNum) {
+          document.title = getCleanReportFileName(docNum);
+        }
+        return;
+      }
       if (
         document.documentElement.classList.contains('printing-certificate') ||
         document.body.classList.contains('printing-certificate')

@@ -1,7 +1,12 @@
 use chrono::{Datelike, NaiveDate, Weekday};
+use invoice_core::calculator::format_idr;
+use invoice_core::renderer::{escape_xml, load_bundled_fontdb};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use svg2pdf::usvg;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DailyRecapItem {
@@ -817,9 +822,467 @@ pub fn generate_tourism_report(
     })
 }
 
+fn format_rp(amount: f64) -> String {
+    format!("Rp {}", format_idr(amount))
+}
+
+fn format_y_axis(value: f64) -> String {
+    if value >= 1_000_000.0 {
+        format!("{:.1}M", value / 1_000_000.0)
+    } else if value >= 1_000.0 {
+        format!("{:.0}k", value / 1_000.0)
+    } else {
+        format!("{:.0}", value)
+    }
+}
+
+fn truncate_with_ellipsis(input: &str, max_chars: usize) -> String {
+    let trimmed = input.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = trimmed.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
+/// Renders an A4 Landscape (`297mm x 210mm`) official revenue & tax report SVG.
+pub fn render_tax_report_svg(report: &TaxRecapReport, include_signatures: bool) -> String {
+    use std::fmt::Write;
+
+    let tax_pct = format!("{:.0}%", report.tax_rate * 100.0);
+    let month_only = report
+        .month_name
+        .split_whitespace()
+        .next()
+        .unwrap_or(report.month.as_str());
+    let contact = report.business_contact.trim();
+    let raw_meta = if contact.is_empty() {
+        format!("NPWPD: {} • {}", report.npwpd, report.business_address)
+    } else {
+        format!(
+            "NPWPD: {} • {} • {}",
+            report.npwpd, report.business_address, contact
+        )
+    };
+    let meta_line = truncate_with_ellipsis(&raw_meta, 118);
+
+    let officer_name = if report.officer_name.trim().is_empty() {
+        "............................................"
+    } else {
+        report.officer_name.trim()
+    };
+    let raw_nip = report.officer_nip.trim();
+    let officer_nip = if raw_nip.is_empty() {
+        "NIP. ........................................".to_string()
+    } else if raw_nip
+        .get(..3)
+        .map(|p| p.eq_ignore_ascii_case("nip"))
+        .unwrap_or(false)
+    {
+        raw_nip.to_string()
+    } else {
+        format!("NIP. {}", raw_nip)
+    };
+    let sign_name = if report.sign_name.trim().is_empty() {
+        "Pimpinan / Pengelola"
+    } else {
+        report.sign_name.trim()
+    };
+
+    let mut table_rows = String::with_capacity(report.daily_items.len() * 320);
+    let table_x = 8.0_f64;
+    let table_w = 154.0_f64;
+    let header_y = 54.0_f64;
+    let header_h = 5.0_f64;
+    let body_y = header_y + header_h;
+    let row_h = 4.15_f64;
+
+    // Column edges: No (8) | Tanggal (23) | Hari (19) | Pendapatan (33) | Status (37) | Akumulasi (34)
+    let col_edges = [8.0_f64, 16.0, 39.0, 58.0, 91.0, 128.0, 162.0];
+
+    for (idx, item) in report.daily_items.iter().enumerate() {
+        let ry = body_y + (idx as f64) * row_h;
+        let ty = ry + 2.95;
+        let rev_fill = if item.revenue > 0.0 { "#111827" } else { "#9ca3af" };
+        let status_label = if item.is_active {
+            "Ada Pendapatan"
+        } else {
+            "Tidak Ada Pendapatan"
+        };
+        let status_fill = if item.is_active { "#15803d" } else { "#9ca3af" };
+        let status_weight = if item.is_active { "600" } else { "400" };
+
+        let _ = write!(
+            table_rows,
+            r##"<rect x="{x:.2}" y="{ry:.2}" width="{w:.2}" height="{h:.2}" fill="#ffffff" stroke="#d1d5db" stroke-width="0.22"/>
+<text x="12.00" y="{ty:.2}" text-anchor="middle" font-size="2.2" fill="#111827">{day}</text>
+<text x="17.50" y="{ty:.2}" font-size="2.2" fill="#111827">{date}</text>
+<text x="40.50" y="{ty:.2}" font-size="2.2" fill="#111827">{day_name}</text>
+<text x="89.50" y="{ty:.2}" text-anchor="end" font-size="2.2" fill="{rev_fill}">{rev}</text>
+<text x="109.50" y="{ty:.2}" text-anchor="middle" font-size="2.15" font-weight="{status_weight}" fill="{status_fill}">{status_label}</text>
+<text x="160.50" y="{ty:.2}" text-anchor="end" font-size="2.2" fill="#111827">{cum}</text>
+"##,
+            x = table_x,
+            w = table_w,
+            h = row_h,
+            ry = ry,
+            ty = ty,
+            day = item.day,
+            date = escape_xml(&item.date),
+            day_name = escape_xml(&item.day_name),
+            rev_fill = rev_fill,
+            rev = escape_xml(&format_rp(item.revenue)),
+            status_weight = status_weight,
+            status_fill = status_fill,
+            status_label = status_label,
+            cum = escape_xml(&format_rp(item.cumulative_revenue)),
+        );
+    }
+
+    let foot_y = body_y + (report.daily_items.len() as f64) * row_h;
+    let foot_h = 5.4_f64;
+    let foot_ty = foot_y + 3.55;
+    let body_bottom_y = foot_y + foot_h;
+
+    let mut col_lines = String::with_capacity(256);
+    for &cx in &col_edges[1..col_edges.len() - 1] {
+        // Skip internal col lines inside footer's colspan="3" cells (`cx = 16.0, 39.0`)
+        let line_bottom = if (cx - 16.0).abs() < 0.01 || (cx - 39.0).abs() < 0.01 {
+            foot_y
+        } else {
+            body_bottom_y
+        };
+        let _ = write!(
+            col_lines,
+            r##"<line x1="{cx:.2}" y1="{header_y:.2}" x2="{cx:.2}" y2="{line_bottom:.2}" stroke="#d1d5db" stroke-width="0.22"/>
+"##
+        );
+    }
+
+    // Bar chart geometry inside Right Card 1 (x = 166..289)
+    let n = report.daily_items.len();
+    let ceiling = if report.max_daily_revenue > 0.0 {
+        report.max_daily_revenue * 1.1
+    } else {
+        1_000_000.0
+    };
+    let plot_x = 177.5_f64;
+    let plot_w = 107.0_f64;
+    let plot_top = 64.0_f64;
+    let baseline_y = 99.5_f64;
+    let plot_h = baseline_y - plot_top;
+    let mut bars_svg = String::with_capacity(n * 180);
+    if n > 0 {
+        let step = plot_w / (n as f64);
+        let bar_w = (step * 0.68).max(1.2);
+        let offset = (step - bar_w) * 0.5;
+        for (idx, item) in report.daily_items.iter().enumerate() {
+            let bx = plot_x + (idx as f64) * step + offset;
+            let bar_h = if item.revenue > 0.0 {
+                ((item.revenue / ceiling) * (plot_h - 1.5)).max(0.9)
+            } else {
+                0.6
+            };
+            let by = baseline_y - bar_h;
+            let fill = if item.is_active { "#1e293b" } else { "#d1d5db" };
+            let _ = write!(
+                bars_svg,
+                r##"<rect x="{bx:.2}" y="{by:.2}" width="{bar_w:.2}" height="{bar_h:.2}" rx="0.25" fill="{fill}"/>
+"##
+            );
+            let d = item.day;
+            if d == 1 || d % 3 == 1 || d == report.days_in_month {
+                let lx = bx + bar_w * 0.5;
+                let ly = baseline_y + 3.4;
+                let _ = write!(
+                    bars_svg,
+                    r##"<text x="{lx:.2}" y="{ly:.2}" text-anchor="middle" font-size="2.0" fill="#4b5563">{d}</text>
+"##
+                );
+            }
+        }
+    }
+
+    let sig_markup = if include_signatures {
+        format!(
+            r##"<line x1="166.00" y1="146.50" x2="289.00" y2="146.50" stroke="#e5e7eb" stroke-width="0.3"/>
+<text x="166.00" y="150.50" font-size="2.1" fill="#4b5563">Catatan: Pajak {unit} dihitung {tax_pct} dari pendapatan kotor pada periode yang dipilih sesuai</text>
+<text x="166.00" y="153.50" font-size="2.1" fill="#4b5563">ketentuan perpajakan daerah Kabupaten Lombok Tengah.</text>
+<text x="195.00" y="160.00" text-anchor="middle" font-size="2.25" fill="#111827">Mengetahui / Menyetujui,</text>
+<text x="195.00" y="163.50" text-anchor="middle" font-size="2.25" font-weight="700" fill="#111827">Petugas Pajak Daerah Bapenda</text>
+<text x="195.00" y="179.00" text-anchor="middle" font-size="2.25" font-weight="700" fill="#111827">( {officer_name} )</text>
+<text x="195.00" y="182.50" text-anchor="middle" font-size="2.1" fill="#6b7280">{officer_nip}</text>
+<text x="260.00" y="160.00" text-anchor="middle" font-size="2.25" fill="#111827">Lombok Tengah, {days_in_month} {month_only} {year}</text>
+<text x="260.00" y="163.50" text-anchor="middle" font-size="2.25" font-weight="700" fill="#111827">Wajib Pajak / Pengelola</text>
+<text x="260.00" y="179.00" text-anchor="middle" font-size="2.25" font-weight="700" fill="#111827">( {sign_name} )</text>
+<text x="260.00" y="182.50" text-anchor="middle" font-size="2.1" fill="#6b7280">Penanggung Jawab Usaha</text>
+"##,
+            unit = escape_xml(&report.unit),
+            tax_pct = escape_xml(&tax_pct),
+            officer_name = escape_xml(officer_name),
+            officer_nip = escape_xml(&officer_nip),
+            days_in_month = report.days_in_month,
+            month_only = escape_xml(month_only),
+            year = report.year,
+            sign_name = escape_xml(sign_name),
+        )
+    } else {
+        String::new()
+    };
+
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="210mm" viewBox="0 0 297 210" font-family="Roboto, sans-serif">
+<rect x="0" y="0" width="297" height="210" fill="#ffffff"/>
+
+<!-- Top Header Badges & Title -->
+<rect x="8.00" y="8.00" width="54.00" height="6.80" fill="#ffffff" stroke="#111827" stroke-width="0.32"/>
+<text x="35.00" y="12.35" text-anchor="middle" font-size="2.4" font-weight="700" fill="#111827">{doc_num}</text>
+
+<rect x="239.00" y="8.00" width="50.00" height="6.80" fill="#ffffff" stroke="#111827" stroke-width="0.32"/>
+<text x="264.00" y="12.35" text-anchor="middle" font-size="2.4" font-weight="700" fill="#111827">Periode: {month_name}</text>
+
+<text x="150.50" y="11.20" text-anchor="middle" font-size="4.0" font-weight="700" fill="#111827">LAPORAN PENDAPATAN {unit_upper}</text>
+<text x="150.50" y="15.60" text-anchor="middle" font-size="3.0" font-weight="700" text-decoration="underline" fill="#111827">{business_name}</text>
+<text x="150.50" y="19.50" text-anchor="middle" font-size="2.15" fill="#374151">{meta_line}</text>
+
+<line x1="8.00" y1="22.40" x2="289.00" y2="22.40" stroke="#111827" stroke-width="0.45"/>
+
+<!-- Subline -->
+<text x="8.00" y="26.00" font-size="2.45" fill="#111827">NPWPD: <tspan font-weight="700">{npwpd}</tspan>  |  Bulan: <tspan font-weight="700">{month_only}</tspan>  |  Tahun: <tspan font-weight="700">{year}</tspan></text>
+<text x="289.00" y="26.00" text-anchor="end" font-size="2.45" fill="#111827">Tarif Pajak Daerah: <tspan font-weight="700">{tax_pct}</tspan></text>
+
+<!-- 3 KPI Boxes -->
+<rect x="8.00" y="28.30" width="92.00" height="11.40" rx="1.1" fill="#f9fafb" stroke="#e5e7eb" stroke-width="0.3"/>
+<text x="54.00" y="32.20" text-anchor="middle" font-size="2.2" font-weight="700" fill="#4b5563">TOTAL PENDAPATAN KOTOR</text>
+<text x="54.00" y="37.40" text-anchor="middle" font-size="3.9" font-weight="700" fill="#111827">{kpi_gross}</text>
+
+<rect x="102.50" y="28.30" width="92.00" height="11.40" rx="1.1" fill="#f9fafb" stroke="#e5e7eb" stroke-width="0.3"/>
+<text x="148.50" y="32.20" text-anchor="middle" font-size="2.2" font-weight="700" fill="#4b5563">PAJAK TERUTANG ({tax_pct})</text>
+<text x="148.50" y="37.40" text-anchor="middle" font-size="3.9" font-weight="700" fill="#dc2626">{kpi_tax}</text>
+
+<rect x="197.00" y="28.30" width="92.00" height="11.40" rx="1.1" fill="#f9fafb" stroke="#e5e7eb" stroke-width="0.3"/>
+<text x="243.00" y="32.20" text-anchor="middle" font-size="2.2" font-weight="700" fill="#4b5563">PENDAPATAN SETELAH PAJAK</text>
+<text x="243.00" y="37.40" text-anchor="middle" font-size="3.9" font-weight="700" fill="#16a34a">{kpi_net}</text>
+
+<!-- 6-Stat Summary Bar -->
+<rect x="8.00" y="41.80" width="281.00" height="9.40" rx="0.9" fill="#f3f4f6"/>
+<text x="11.00" y="45.40" font-size="2.25" fill="#374151">Jumlah Hari: <tspan font-weight="700" fill="#111827">{days_in_month} Hari</tspan></text>
+<text x="105.00" y="45.40" font-size="2.25" fill="#374151">Hari Berpendapatan: <tspan font-weight="700" fill="#111827">{active_days} Hari</tspan></text>
+<text x="199.00" y="45.40" font-size="2.25" fill="#374151">Hari Tanpa Pendapatan: <tspan font-weight="700" fill="#111827">{zero_days} Hari</tspan></text>
+<text x="11.00" y="49.30" font-size="2.25" fill="#374151">Rata-rata per Hari: <tspan font-weight="700" fill="#111827">{stat_avg}</tspan></text>
+<text x="105.00" y="49.30" font-size="2.25" fill="#374151">Pendapatan Tertinggi: <tspan font-weight="700" fill="#111827">{stat_max}</tspan></text>
+<text x="199.00" y="49.30" font-size="2.25" fill="#374151">Pendapatan Terendah &gt; 0: <tspan font-weight="700" fill="#111827">{stat_min}</tspan></text>
+
+<!-- Left Table Header -->
+<rect x="8.00" y="54.00" width="154.00" height="5.00" fill="#f3f4f6" stroke="#d1d5db" stroke-width="0.25"/>
+<text x="12.00" y="57.30" text-anchor="middle" font-size="2.25" font-weight="700" fill="#111827">No.</text>
+<text x="17.50" y="57.30" font-size="2.25" font-weight="700" fill="#111827">Tanggal</text>
+<text x="40.50" y="57.30" font-size="2.25" font-weight="700" fill="#111827">Hari</text>
+<text x="89.50" y="57.30" text-anchor="end" font-size="2.25" font-weight="700" fill="#111827">Pendapatan (Rp)</text>
+<text x="109.50" y="57.30" text-anchor="middle" font-size="2.25" font-weight="700" fill="#111827">Status</text>
+<text x="160.50" y="57.30" text-anchor="end" font-size="2.25" font-weight="700" fill="#111827">Akumulasi (Rp)</text>
+
+<!-- Left Table Body -->
+{table_rows}
+
+<!-- Left Table Footer -->
+<rect x="8.00" y="{foot_y:.2}" width="154.00" height="{foot_h:.2}" fill="#e5e7eb" stroke="#d1d5db" stroke-width="0.25"/>
+<text x="33.00" y="{foot_ty:.2}" text-anchor="middle" font-size="2.25" font-weight="700" fill="#111827">TOTAL PERIODE</text>
+<text x="89.50" y="{foot_ty:.2}" text-anchor="end" font-size="2.25" font-weight="700" fill="#111827">{kpi_gross}</text>
+<text x="109.50" y="{foot_ty:.2}" text-anchor="middle" font-size="2.25" font-weight="700" fill="#dc2626">PAJAK {tax_pct}</text>
+<text x="160.50" y="{foot_ty:.2}" text-anchor="end" font-size="2.25" font-weight="700" fill="#dc2626">{kpi_tax}</text>
+{col_lines}
+
+<!-- Right Card 1: Bar Chart -->
+<rect x="166.00" y="54.00" width="123.00" height="56.00" rx="1.1" fill="#ffffff" stroke="#d1d5db" stroke-width="0.3"/>
+<text x="169.00" y="58.60" font-size="2.35" font-weight="700" fill="#111827">GRAFIK PENDAPATAN HARIAN</text>
+<text x="286.00" y="58.60" text-anchor="end" font-size="2.25" fill="#4b5563">1 - {days_in_month} {month_only}</text>
+<line x1="176.50" y1="99.50" x2="285.50" y2="99.50" stroke="#d1d5db" stroke-width="0.3"/>
+<text x="175.00" y="65.00" text-anchor="end" font-size="2.0" fill="#6b7280">{y_top}</text>
+<text x="175.00" y="82.50" text-anchor="end" font-size="2.0" fill="#6b7280">{y_mid}</text>
+<text x="175.00" y="99.50" text-anchor="end" font-size="2.0" fill="#6b7280">0</text>
+{bars_svg}
+<text x="227.50" y="107.60" text-anchor="middle" font-size="1.95" fill="#6b7280">*Grafik mengambil data langsung dari kolom Tanggal dan Pendapatan pada tabel laporan.</text>
+
+<!-- Right Card 2: Monthly Tax Summary -->
+<rect x="166.00" y="113.00" width="123.00" height="30.00" rx="1.1" fill="#ffffff" stroke="#d1d5db" stroke-width="0.3"/>
+<text x="227.50" y="118.00" text-anchor="middle" font-size="2.45" font-weight="700" fill="#111827">RINGKASAN PAJAK BULANAN</text>
+
+<text x="169.50" y="123.30" font-size="2.25" fill="#111827">Pendapatan Kotor</text>
+<text x="285.50" y="123.30" text-anchor="end" font-size="2.25" fill="#111827">{kpi_gross}</text>
+<line x1="169.00" y1="125.00" x2="286.00" y2="125.00" stroke="#f3f4f6" stroke-width="0.25"/>
+
+<text x="169.50" y="128.80" font-size="2.25" fill="#111827">Tarif Pajak</text>
+<text x="285.50" y="128.80" text-anchor="end" font-size="2.25" fill="#111827">{tax_pct}</text>
+<line x1="169.00" y1="130.50" x2="286.00" y2="130.50" stroke="#f3f4f6" stroke-width="0.25"/>
+
+<text x="169.50" y="134.30" font-size="2.25" font-weight="700" fill="#dc2626">Pajak yang Harus Dibayarkan</text>
+<text x="285.50" y="134.30" text-anchor="end" font-size="2.25" font-weight="700" fill="#dc2626">{kpi_tax}</text>
+<line x1="169.00" y1="136.00" x2="286.00" y2="136.00" stroke="#f3f4f6" stroke-width="0.25"/>
+
+<text x="169.50" y="139.80" font-size="2.25" font-weight="700" fill="#16a34a">Pendapatan Setelah Pajak</text>
+<text x="285.50" y="139.80" text-anchor="end" font-size="2.25" font-weight="700" fill="#16a34a">{kpi_net}</text>
+
+<!-- Optional Signatures -->
+{sig_markup}
+</svg>"##,
+        doc_num = escape_xml(&truncate_with_ellipsis(&report.document_number, 32)),
+        month_name = escape_xml(&report.month_name),
+        unit_upper = escape_xml(&report.unit.to_uppercase()),
+        business_name = escape_xml(&report.business_name),
+        meta_line = escape_xml(&meta_line),
+        npwpd = escape_xml(&report.npwpd),
+        month_only = escape_xml(month_only),
+        year = report.year,
+        tax_pct = escape_xml(&tax_pct),
+        kpi_gross = escape_xml(&format_rp(report.total_revenue)),
+        kpi_tax = escape_xml(&format_rp(report.tax_due)),
+        kpi_net = escape_xml(&format_rp(report.net_revenue)),
+        days_in_month = report.days_in_month,
+        active_days = report.active_days,
+        zero_days = report.zero_days,
+        stat_avg = escape_xml(&format_rp(report.avg_per_day)),
+        stat_max = escape_xml(&format_rp(report.max_daily_revenue)),
+        stat_min = escape_xml(&format_rp(report.min_daily_revenue_non_zero)),
+        table_rows = table_rows,
+        foot_y = foot_y,
+        foot_h = foot_h,
+        foot_ty = foot_ty,
+        col_lines = col_lines,
+        y_top = escape_xml(&format_y_axis(report.max_daily_revenue)),
+        y_mid = escape_xml(&format_y_axis(report.max_daily_revenue * 0.5)),
+        bars_svg = bars_svg,
+        sig_markup = sig_markup,
+    )
+}
+
+fn parse_tax_report_tree(svg: &str) -> Result<usvg::Tree, String> {
+    let mut options = usvg::Options::default();
+    options.dpi = 96.0;
+    *options.fontdb_mut() = load_bundled_fontdb();
+    usvg::Tree::from_str(svg, &options)
+        .map_err(|e| format!("Gagal memproses tata letak SVG laporan: {}", e))
+}
+
+/// Converts the official A4 Landscape revenue & tax report SVG into a vector PDF buffer.
+pub fn render_tax_report_pdf_bytes(
+    report: &TaxRecapReport,
+    include_signatures: bool,
+) -> Result<Vec<u8>, String> {
+    let svg = render_tax_report_svg(report, include_signatures);
+    let tree = parse_tax_report_tree(&svg)?;
+    svg2pdf::to_pdf(
+        &tree,
+        svg2pdf::ConversionOptions::default(),
+        svg2pdf::PageOptions { dpi: 96.0 },
+    )
+    .map_err(|e| format!("Gagal menghasilkan berkas PDF laporan: {}", e))
+}
+
+/// Writes an A4 Landscape vector PDF revenue & tax report to `dest_path`.
+pub fn export_tax_report_pdf(
+    report: &TaxRecapReport,
+    include_signatures: bool,
+    dest_path: &Path,
+) -> Result<(), String> {
+    let bytes = render_tax_report_pdf_bytes(report, include_signatures)?;
+    fs::write(dest_path, bytes)
+        .map_err(|e| format!("Gagal menyimpan berkas PDF laporan: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_domestic_origin, normalize_origin_label};
+    use super::{
+        is_domestic_origin, normalize_origin_label, render_tax_report_pdf_bytes,
+        render_tax_report_svg, DailyRecapItem, TaxRecapReport,
+    };
+
+    fn sample_report(days: u32, with_revenue: bool) -> TaxRecapReport {
+        let mut daily_items = Vec::with_capacity(days as usize);
+        let mut cumulative = 0.0;
+        let mut active_days = 0;
+        let mut max_rev = 0.0_f64;
+        let mut min_rev = f64::MAX;
+        for d in 1..=days {
+            let rev = if with_revenue && d % 3 != 0 {
+                1_500_000.0 + (d as f64) * 100_000.0
+            } else {
+                0.0
+            };
+            cumulative += rev;
+            if rev > 0.0 {
+                active_days += 1;
+                max_rev = max_rev.max(rev);
+                min_rev = min_rev.min(rev);
+            }
+            daily_items.push(DailyRecapItem {
+                day: d,
+                date: format!("2026-08-{:02}", d),
+                day_name: "Senin".to_string(),
+                revenue: rev,
+                is_active: rev > 0.0,
+                cumulative_revenue: cumulative,
+            });
+        }
+        if min_rev == f64::MAX {
+            min_rev = 0.0;
+        }
+        let tax_due = (cumulative * 0.10).round();
+        TaxRecapReport {
+            unit: "Bungalows".to_string(),
+            unit_name: "ANDA BUNGALOWS".to_string(),
+            month: "2026-08".to_string(),
+            month_name: "Agustus 2026".to_string(),
+            year: 2026,
+            month_number: 8,
+            days_in_month: days,
+            total_revenue: cumulative,
+            tax_rate: 0.10,
+            tax_due,
+            net_revenue: cumulative - tax_due,
+            active_days,
+            zero_days: (days as usize) - active_days,
+            max_daily_revenue: max_rev,
+            min_daily_revenue_non_zero: min_rev,
+            avg_per_day: cumulative / (days as f64),
+            document_number: "No: ANDA-BGW/2026-08/A1B2".to_string(),
+            npwpd: "1206020001128".to_string(),
+            business_name: "ANDA BUNGALOWS & RESTAURANT <TEST>".to_string(),
+            business_address: "Jl. Pantai Kuta & Sekitarnya".to_string(),
+            business_contact: "+62818-0578-3810".to_string(),
+            sign_position: "Wajib Pajak".to_string(),
+            sign_name: "Agus Sumardi Wijaya".to_string(),
+            officer_name: "Petugas Bapenda".to_string(),
+            officer_nip: "19800101 200501 1 001".to_string(),
+            generated_at: "01-09-2026 10:00:00".to_string(),
+            daily_items,
+        }
+    }
+
+    #[test]
+    fn test_render_tax_report_svg_and_pdf_with_and_without_signatures() {
+        let report_31 = sample_report(31, true);
+        let svg_sig = render_tax_report_svg(&report_31, true);
+        assert!(svg_sig.contains("width=\"297mm\" height=\"210mm\""));
+        assert!(svg_sig.contains("ANDA BUNGALOWS &amp; RESTAURANT &lt;TEST&gt;"));
+        assert!(svg_sig.contains("Petugas Pajak Daerah Bapenda"));
+        assert!(svg_sig.contains("NIP. 19800101 200501 1 001"));
+
+        let pdf_sig = render_tax_report_pdf_bytes(&report_31, true)
+            .expect("PDF rendering with 31 days should succeed");
+        assert!(pdf_sig.starts_with(b"%PDF-"));
+        assert!(pdf_sig.len() > 2_000);
+
+        let report_28_zero = sample_report(28, false);
+        let svg_no_sig = render_tax_report_svg(&report_28_zero, false);
+        assert!(!svg_no_sig.contains("Petugas Pajak Daerah Bapenda"));
+
+        let pdf_no_sig = render_tax_report_pdf_bytes(&report_28_zero, false)
+            .expect("PDF rendering with 28 zero days should succeed");
+        assert!(pdf_no_sig.starts_with(b"%PDF-"));
+    }
 
     #[test]
     fn test_world_countries_and_domestic_regions_detection() {

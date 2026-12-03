@@ -37,18 +37,19 @@ Daftar seluruh fitur aplikasi beserta kegunaan, aturan kerja, berkas yang mengim
   * Frontend: `src/app.js` (`loadRecapData()`, `renderRecapTable()`, `renderRecapChart()`)
 * **Pengaturan:** Tabel `settings` (`tax_rate`, default 0.10).
 
-### FEAT-03: Cetak Formulir Resmi A4 Landscape & Penamaan Berkas Laporan
-* **Kegunaan:** Menyediakan formulir cetak resmi standar Bapenda siap tanda tangan serta ekspor berkas PDF dan CSV dengan penamaan nomor dokumen otomatis.
+### FEAT-03: Cetak Formulir Resmi A4 Landscape & Ekspor PDF / CSV Laporan
+* **Kegunaan:** Menyediakan formulir cetak resmi standar Bapenda siap tanda tangan serta ekspor berkas PDF vektor dan CSV dengan penamaan nomor dokumen otomatis.
 * **Pemicu:** Pengguna menekan tombol Cetak Formulir Resmi pada tab rekapitulasi.
 * **Aturan Kerja:**
   1. Membuka modal pratinjau A4 landscape yang memuat kop surat usaha (`businessName`, `businessAddress`, `contactNumber`, dan `npwpd` dari Profil Usaha), nomor dokumen, tabel 31 hari, grafik batang omset, ringkasan setoran pajak, dan kolom tanda tangan pimpinan/petugas.
-  2. Saat tombol Cetak ke Printer / Simpan PDF ditekan, aplikasi menyinkronkan judul jendela sistem (`NSWindow.title`) dan `document.title` ke nomor laporan yang telah disanitasi (contoh: `ANDA-BUNGALOWS-2026-08-9A4F82C1`).
-  3. Karakter yang tidak diizinkan sistem berkas seperti garis miring (`/`) dan titik dua (`:`) otomatis diubah menjadi tanda hubung (`-`).
-  4. Saat pengguna menekan Ekspor CSV, berkas diunduh dengan nama `<nomor_laporan>.csv`.
-  5. Saat modal ditutup atau proses cetak selesai, judul jendela otomatis dikembalikan ke judul bawaan aplikasi.
+  2. Tombol **Simpan PDF** (`#btn-export-report-pdf`) mengekspor formulir langsung ke PDF vektor A4 Landscape melalui Rust (`render_tax_report_svg()` -> `svg2pdf`) tanpa melalui panel cetak WebKit, dilengkapi opsi **Sertakan Kolom Tanda Tangan** (`#chk-toggle-signatures`).
+  3. Tombol **Cetak ke Printer** (`#btn-trigger-print`) merender SVG kanonik ke `#report-print-stage` (`body.printing-report`), menyinkronkan judul jendela sistem (`NSWindow.title`) ke nomor laporan tersanitasi, lalu membuka dialog pencetakan native macOS dengan salinan `NSPrintInfo`, *guard* `attachedSheet`, inisialisasi `frame` `WKPrintingView`, serta `canSpawnSeparateThread = true`.
+  4. Karakter yang tidak diizinkan sistem berkas seperti garis miring (`/`) dan titik dua (`:`) otomatis diubah menjadi tanda hubung (`-`) atau garis bawah (`_`).
+  5. Saat pengguna menekan Ekspor CSV, berkas diunduh dengan nama `<nomor_laporan>.csv`.
+  6. Saat modal atau dialog cetak ditutup, mode cetak dan judul jendela otomatis dibersihkan kembali ke judul bawaan aplikasi.
 * **Berkas Terkait:**
-  * Backend: `src-tauri/src/commands.rs` (`print_report()`, `set_window_title()`)
-  * Frontend: `src/app.js` (`openPrintReportModal()`, `getCleanReportFileName()`, `exportRecapToCsv()`)
+  * Backend: `src-tauri/src/tax_report.rs` (`render_tax_report_svg()`, `export_tax_report_pdf()`), `src-tauri/src/commands.rs` (`render_tax_report_svg()`, `export_tax_report_pdf()`, `print_report()`, `set_window_title()`)
+  * Frontend: `src/index.html`, `src/style.css`, `src/app.js` (`openPrintReportModal()`, `cleanupReportPrintMode()`, `getCleanReportFileName()`, `exportRecapToCsv()`)
 * **Pengaturan:** Opsi sertakan tanda tangan (`chk-toggle-signatures`).
 
 ---
