@@ -5905,6 +5905,7 @@
       tax_enabled: Boolean(document.getElementById('inv-tax-enabled')?.checked),
       tax_rate: Number(document.getElementById('inv-tax-rate')?.value) || 0,
       down_payment: Number(document.getElementById('inv-down-payment')?.value) || 0,
+      settlement_amount: Number(document.getElementById('inv-settlement')?.value) || 0,
       signature_mode: raw('inv-signature-mode') || 'digital',
       bank_sel: raw('inv-bank-account'),
       notes: raw('inv-notes'),
@@ -6418,9 +6419,24 @@
 
     const dpRaw = Math.max(0, Math.round(Number(document.getElementById('inv-down-payment')?.value) || 0));
     const downPayment = Math.min(totalAmount, dpRaw);
-    const balanceDue = Math.max(0, totalAmount - downPayment);
+    const settlementRaw = Math.max(0, Math.round(Number(document.getElementById('inv-settlement')?.value) || 0));
+    const settlementAmount = Math.min(Math.max(0, totalAmount - downPayment), settlementRaw);
+    const balanceDue = Math.max(0, totalAmount - downPayment - settlementAmount);
 
-    return { subtotal, discType, discRaw, discountAmount, taxEnabled, taxRate, taxAmount, totalAmount, downPayment, balanceDue };
+    return {
+      subtotal,
+      discType,
+      discRaw,
+      discountAmount,
+      taxEnabled,
+      taxRate,
+      taxAmount,
+      totalAmount,
+      downPayment,
+      settlementAmount,
+      settlementRaw,
+      balanceDue,
+    };
   }
 
   function recalcInvSummaryUI() {
@@ -6441,11 +6457,14 @@
     setText('inv-sum-tax', formatRupiah(t.taxAmount));
     setText('inv-sum-total', formatRupiah(t.totalAmount));
     setText('inv-sum-dp', `-${formatRupiah(t.downPayment)}`);
+    setText('inv-sum-settlement-label', t.downPayment > 0 ? 'Pelunasan' : 'Pembayaran');
+    setText('inv-sum-settlement', `-${formatRupiah(t.settlementAmount)}`);
     setText('inv-sum-balance', formatRupiah(t.balanceDue));
 
     document.getElementById('inv-sum-discount-row')?.classList.toggle('hidden', t.discountAmount <= 0);
     document.getElementById('inv-sum-tax-row')?.classList.toggle('hidden', !t.taxEnabled);
     document.getElementById('inv-sum-dp-row')?.classList.toggle('hidden', t.downPayment <= 0);
+    document.getElementById('inv-sum-settlement-row')?.classList.toggle('hidden', t.settlementAmount <= 0);
     document.getElementById('inv-summary-due-box')?.classList.toggle('is-paid', t.totalAmount > 0 && t.balanceDue <= 0);
 
     const markPaidBtn = document.getElementById('btn-inv-mark-paid');
@@ -6485,6 +6504,7 @@
       tax_enabled: Boolean(document.getElementById('inv-tax-enabled')?.checked),
       tax_rate: Math.max(0, Number(document.getElementById('inv-tax-rate')?.value) || 0),
       down_payment: Math.max(0, Number(document.getElementById('inv-down-payment')?.value) || 0),
+      settlement_amount: Math.max(0, Number(document.getElementById('inv-settlement')?.value) || 0),
       notes: (document.getElementById('inv-notes')?.value || '').trim() || null,
       signature_mode: document.getElementById('inv-signature-mode')?.value || state.invSettings?.signature_mode || 'digital',
       signer_name: state.invEditingId ? undefined : null,
@@ -6514,6 +6534,7 @@
       tax_enabled: Boolean(row.tax_enabled),
       tax_rate: Number(row.tax_rate) || 0,
       down_payment: Number(row.down_payment) || 0,
+      settlement_amount: Number(row.settlement_amount) || 0,
       notes: row.notes || null,
       signature_mode: row.signature_mode || 'digital',
       signer_name: row.signer_name || null,
@@ -6674,6 +6695,7 @@
     setVal('inv-discount-type', 'none');
     setVal('inv-discount-value', '0');
     setVal('inv-down-payment', '0');
+    setVal('inv-settlement', '0');
     setVal('inv-notes', '');
 
     const taxChk = document.getElementById('inv-tax-enabled');
@@ -6734,6 +6756,7 @@
     if (taxChk) taxChk.checked = Boolean(f.tax_enabled);
     setVal('inv-tax-rate', String(f.tax_rate ?? state.invSettings?.default_tax_rate ?? 10));
     setVal('inv-down-payment', String(f.down_payment || 0));
+    setVal('inv-settlement', String(f.settlement_amount || 0));
     setVal('inv-signature-mode', f.signature_mode || state.invSettings?.signature_mode || 'digital');
     setVal('inv-notes', f.notes || '');
 
@@ -6815,6 +6838,7 @@
     if (taxChk) taxChk.checked = Boolean(row.tax_enabled);
     setVal('inv-tax-rate', String(row.tax_rate ?? state.invSettings?.default_tax_rate ?? 10));
     setVal('inv-down-payment', asEdit ? String(row.down_payment || 0) : '0');
+    setVal('inv-settlement', asEdit ? String(row.settlement_amount || 0) : '0');
     setVal('inv-signature-mode', row.signature_mode || 'digital');
     setVal('inv-notes', row.notes || '');
     populateInvBankSelect({
@@ -6849,6 +6873,7 @@
     const coEl = document.getElementById('inv-checkout');
     const discValEl = document.getElementById('inv-discount-value');
     const dpEl = document.getElementById('inv-down-payment');
+    const settlementEl = document.getElementById('inv-settlement');
 
     const billTo = (billToEl?.value || '').trim();
     const issueDate = (issueEl?.value || '').trim();
@@ -6902,6 +6927,11 @@
     if (Math.round(rawDp) > t.totalAmount) {
       return { message: 'Down Payment (DP) tidak boleh melebihi Total tagihan.', field: dpEl };
     }
+    const rawSettlement = Number(settlementEl?.value) || 0;
+    if (rawSettlement < 0) return { message: 'Pelunasan tidak boleh negatif.', field: settlementEl };
+    if (Math.round(rawDp) + Math.round(rawSettlement) > t.totalAmount) {
+      return { message: 'Total DP dan Pelunasan tidak boleh melebihi Total tagihan.', field: settlementEl };
+    }
     return null;
   }
 
@@ -6940,8 +6970,8 @@
     if (rows.length === 0) {
       const hasFilters = Boolean(state.invSearch) || state.invFilterType !== 'all' || state.invFilterStatus !== 'all' || state.invFilterYear !== 'all';
       tbody.innerHTML = hasFilters
-        ? '<tr><td colspan="9" class="text-center text-muted">Tidak ada invoice yang cocok dengan pencarian/filter.</td></tr>'
-        : '<tr><td colspan="9" class="text-center text-muted">Belum ada invoice tersimpan. Buat invoice kamar atau resto di formulir sebelah kiri.</td></tr>';
+        ? '<tr><td colspan="10" class="text-center text-muted">Tidak ada invoice yang cocok dengan pencarian/filter.</td></tr>'
+        : '<tr><td colspan="10" class="text-center text-muted">Belum ada invoice tersimpan. Buat invoice kamar atau resto di formulir sebelah kiri.</td></tr>';
       return;
     }
 
@@ -6990,6 +7020,7 @@
           </td>
           <td data-label="Total" class="font-mono text-right cert-cell-nowrap">${escapeHtml(formatRupiah(row.total_amount))}</td>
           <td data-label="DP" class="font-mono text-right cert-cell-nowrap">${escapeHtml(formatRupiah(row.down_payment))}</td>
+          <td data-label="Pelunasan" class="font-mono text-right cert-cell-nowrap">${escapeHtml(formatRupiah(row.settlement_amount || 0))}</td>
           <td data-label="Sisa Tagihan" class="font-mono text-right cert-cell-nowrap"><strong>${escapeHtml(formatRupiah(row.balance_due))}</strong></td>
           <td data-label="Status"><span class="inv-status-pill ${statusMeta.cls}">${statusMeta.label}</span></td>
           <td data-label="Aksi">
@@ -7632,11 +7663,14 @@
       const totals = recalcInvSummaryUI();
       if (totals.totalAmount <= 0) return;
       const dpEl = document.getElementById('inv-down-payment');
-      if (dpEl) dpEl.value = String(totals.totalAmount);
+      const settlementEl = document.getElementById('inv-settlement');
+      const dp = Math.min(totals.totalAmount, Math.max(0, Math.round(Number(dpEl?.value) || 0)));
+      const remaining = Math.max(0, totals.totalAmount - dp);
+      if (settlementEl) settlementEl.value = String(remaining);
       recalcInvSummaryUI();
       syncInvDirtyUI();
       scheduleInvPreview(true);
-      showInvStatus('Uang Muka (DP) disamakan dengan Total tagihan (Lunas). Jangan lupa simpan perubahan.', 'info');
+      showInvStatus('Pelunasan diisi sebesar sisa tagihan (Lunas). Jangan lupa simpan perubahan.', 'info');
     });
 
     form.addEventListener('input', (e) => {
@@ -7755,6 +7789,7 @@
       state.invActiveHoldId = null;
       setInvEditLockUi(false);
       document.getElementById('inv-down-payment').value = '0';
+      document.getElementById('inv-settlement').value = '0';
       document.getElementById('inv-issue-date').value = getSystemLocalDateStr();
       clearInvFormErrors();
       recalcInvSummaryUI();

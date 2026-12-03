@@ -42,6 +42,7 @@ fn sample_room_input() -> InvoiceInput {
         tax_enabled: false,
         tax_rate: 10.0,
         down_payment: 0.0,
+        settlement_amount: 0.0,
         notes: None,
         signature_mode: Some("digital".to_string()),
         signer_name: None,
@@ -75,6 +76,7 @@ fn sample_resto_input() -> InvoiceInput {
         tax_enabled: false,
         tax_rate: 10.0,
         down_payment: 0.0,
+        settlement_amount: 0.0,
         notes: None,
         signature_mode: Some("wet".to_string()),
         signer_name: None,
@@ -108,6 +110,7 @@ fn row_to_preview(row: &invoice::InvoiceRow) -> InvoicePreviewInput {
         tax_enabled: row.tax_enabled,
         tax_rate: row.tax_rate,
         down_payment: row.down_payment,
+        settlement_amount: row.settlement_amount,
         notes: row.notes.clone(),
         signature_mode: Some(row.signature_mode.clone()),
         signer_name: Some(row.signer_name.clone()),
@@ -501,6 +504,7 @@ fn test_zero_total_draft_stays_unpaid_singular_night_and_wrapping_footer() {
         tax_enabled: false,
         tax_rate: 10.0,
         down_payment: 0.0,
+        settlement_amount: 0.0,
         notes: None,
         signature_mode: Some("none".to_string()),
         signer_name: None,
@@ -692,6 +696,53 @@ fn test_invoice_holds_catalog_items_and_bank_accounts_crud() {
         banks_after_err.iter().any(|b| b.is_default),
         "transaction rollback must preserve the previous default bank"
     );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_dp_and_settlement_separated_persistence_and_validation() {
+    let (conn, dir) = setup_test_db();
+
+    // 1. Create invoice with DP only (500.000 of 1.700.000) -> status 'dp'
+    let mut partial = sample_room_input();
+    partial.down_payment = 500_000.0;
+    partial.settlement_amount = 0.0;
+    let saved_dp = db::create_invoice(&conn, &partial, Some("staff")).unwrap();
+    assert_eq!(saved_dp.down_payment, 500_000.0);
+    assert_eq!(saved_dp.settlement_amount, 0.0);
+    assert_eq!(saved_dp.balance_due, 1_200_000.0);
+    assert_eq!(saved_dp.status, "dp");
+
+    // 2. Settle remaining balance preserving DP
+    let mut settled = partial.clone();
+    settled.invoice_no = Some(saved_dp.invoice_no.clone());
+    settled.settlement_amount = 1_200_000.0;
+    let updated_paid = db::update_invoice(&conn, saved_dp.id, &settled).unwrap();
+    assert_eq!(updated_paid.down_payment, 500_000.0);
+    assert_eq!(updated_paid.settlement_amount, 1_200_000.0);
+    assert_eq!(updated_paid.balance_due, 0.0);
+    assert_eq!(updated_paid.status, "paid");
+
+    // 3. Direct full payment via settlement_amount (DP stays 0)
+    let mut direct = sample_resto_input();
+    direct.down_payment = 0.0;
+    direct.settlement_amount = 2_700_000.0;
+    let saved_direct = db::create_invoice(&conn, &direct, Some("admin")).unwrap();
+    assert_eq!(saved_direct.down_payment, 0.0);
+    assert_eq!(saved_direct.settlement_amount, 2_700_000.0);
+    assert_eq!(saved_direct.balance_due, 0.0);
+    assert_eq!(saved_direct.status, "paid");
+
+    // 4. Reject negative settlement or DP + settlement > total_amount
+    let mut neg = sample_room_input();
+    neg.settlement_amount = -1.0;
+    assert!(db::create_invoice(&conn, &neg, Some("staff")).is_err());
+
+    let mut over = sample_room_input();
+    over.down_payment = 1_000_000.0;
+    over.settlement_amount = 800_000.0;
+    assert!(db::create_invoice(&conn, &over, Some("staff")).is_err());
 
     let _ = std::fs::remove_dir_all(dir);
 }

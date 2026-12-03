@@ -43,6 +43,7 @@ export interface InvoiceInput {
   tax_enabled: boolean;
   tax_rate: number;
   down_payment: number;
+  settlement_amount?: number;
   notes?: string | null;
   signature_mode?: string | null;
   signer_name?: string | null;
@@ -81,6 +82,7 @@ export interface ComputedInvoice {
   subtotal: number;
   total_amount: number;
   down_payment: number;
+  settlement_amount: number;
   balance_due: number;
   status: ActiveInvoiceStatus;
   notes: string | null;
@@ -133,12 +135,13 @@ export function normalizeSignatureMode(
 export function deriveActiveStatus(
   totalAmount: number,
   downPayment: number,
+  settlementAmount: number,
   balanceDue: number
 ): ActiveInvoiceStatus {
   if (totalAmount > 0 && balanceDue <= 0) {
     return "paid";
   }
-  if (downPayment > 0) {
+  if (downPayment > 0 || settlementAmount > 0) {
     return "dp";
   }
   return "unpaid";
@@ -398,8 +401,29 @@ export function computeInvoiceTotals(rawInput: unknown): ComputedInvoice {
     );
   }
 
-  const balanceDue = Math.max(0, totalAmount - downPayment);
-  const status = deriveActiveStatus(totalAmount, downPayment, balanceDue);
+  const rawSettlement = rawInput.settlement_amount ?? 0;
+  if (
+    typeof rawSettlement !== "number" ||
+    !Number.isFinite(rawSettlement) ||
+    rawSettlement < 0
+  ) {
+    throw new AppError(400, "Pelunasan tidak boleh negatif.");
+  }
+  const settlementAmount = roundNonNegative(rawSettlement);
+  if (downPayment + settlementAmount > totalAmount) {
+    throw new AppError(
+      400,
+      "Total DP dan Pelunasan tidak boleh melebihi Total tagihan."
+    );
+  }
+
+  const balanceDue = Math.max(0, totalAmount - downPayment - settlementAmount);
+  const status = deriveActiveStatus(
+    totalAmount,
+    downPayment,
+    settlementAmount,
+    balanceDue
+  );
   const signatureMode = normalizeSignatureMode(
     rawInput.signature_mode,
     DEFAULT_SIGNATURE_MODE
@@ -423,6 +447,7 @@ export function computeInvoiceTotals(rawInput: unknown): ComputedInvoice {
     subtotal,
     total_amount: totalAmount,
     down_payment: downPayment,
+    settlement_amount: settlementAmount,
     balance_due: balanceDue,
     status,
     notes: nonEmptyOpt(rawInput.notes),

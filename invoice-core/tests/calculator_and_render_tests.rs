@@ -44,6 +44,7 @@ fn test_compute_invoice_totals_room_and_restaurant() {
         tax_enabled: false,
         tax_rate: 10.0,
         down_payment: 500_000.0,
+        settlement_amount: 0.0,
         notes: None,
         signature_mode: Some("digital".to_string()),
         signer_name: None,
@@ -81,7 +82,8 @@ fn test_compute_invoice_totals_room_and_restaurant() {
         discount_value: 200_000.0,
         tax_enabled: true,
         tax_rate: 10.0,
-        down_payment: 3_850_000.0,
+        down_payment: 0.0,
+        settlement_amount: 3_850_000.0,
         notes: None,
         signature_mode: Some("wet".to_string()),
         signer_name: None,
@@ -134,6 +136,7 @@ fn test_render_invoice_svg_and_pdf_with_bundled_assets() {
         tax_enabled: true,
         tax_rate: 10.0,
         down_payment: 0.0,
+        settlement_amount: 0.0,
         notes: Some("Check-in after 14:00 WITA.".to_string()),
         signature_mode: Some("none".to_string()),
         signer_name: None,
@@ -187,4 +190,114 @@ fn test_render_invoice_svg_and_pdf_with_bundled_assets() {
     let safe_js_svg = render_invoice_svg(&unsafe_js_data);
     assert!(!safe_js_svg.contains("javascript:alert"));
     assert!(!safe_js_svg.contains("onload="));
+}
+
+#[test]
+fn test_settlement_vs_dp_calculation_and_svg_labels() {
+    let base_item = InvoiceItemInput {
+        description: "Deluxe Bungalow".to_string(),
+        qty: 1.0,
+        duration: Some(2.0),
+        unit_price: 500_000.0,
+    };
+
+    // 1. Direct full payment via settlement_amount (no DP)
+    let direct_paid = InvoiceInput {
+        invoice_no: None,
+        invoice_type: "room".to_string(),
+        bill_to: "Direct Guest".to_string(),
+        bill_to_contact: None,
+        issue_date: "2026-12-01".to_string(),
+        payment_due: "2026-12-02".to_string(),
+        check_in_date: Some("2026-12-02".to_string()),
+        check_out_date: Some("2026-12-04".to_string()),
+        event_date: None,
+        discount_type: "none".to_string(),
+        discount_value: 0.0,
+        tax_enabled: false,
+        tax_rate: 10.0,
+        down_payment: 0.0,
+        settlement_amount: 1_000_000.0,
+        notes: None,
+        signature_mode: Some("none".to_string()),
+        signer_name: None,
+        signer_title: None,
+        issued_city: None,
+        bank_name: None,
+        bank_account_name: None,
+        bank_account_number: None,
+        items: vec![base_item.clone()],
+    };
+    let c_direct = compute_invoice_totals(&direct_paid).expect("direct paid failed");
+    assert_eq!(c_direct.down_payment, 0.0);
+    assert_eq!(c_direct.settlement_amount, 1_000_000.0);
+    assert_eq!(c_direct.balance_due, 0.0);
+    assert_eq!(c_direct.status, "paid");
+
+    let p_direct = InvoicePreviewInput {
+        invoice_no: Some("INV/ABR-RM/XII/2026/010".to_string()),
+        invoice_type: "room".to_string(),
+        bill_to: "Direct Guest".to_string(),
+        bill_to_contact: None,
+        issue_date: "2026-12-01".to_string(),
+        payment_due: "2026-12-02".to_string(),
+        check_in_date: Some("2026-12-02".to_string()),
+        check_out_date: Some("2026-12-04".to_string()),
+        event_date: None,
+        discount_type: "none".to_string(),
+        discount_value: 0.0,
+        tax_enabled: false,
+        tax_rate: 10.0,
+        down_payment: 0.0,
+        settlement_amount: 1_000_000.0,
+        notes: None,
+        signature_mode: Some("none".to_string()),
+        signer_name: None,
+        signer_title: None,
+        issued_city: None,
+        status: Some("paid".to_string()),
+        bank_name: None,
+        bank_account_name: None,
+        bank_account_number: None,
+        payment_note: None,
+        items: vec![base_item.clone()],
+    };
+    let svg_direct = render_invoice_svg(&InvoiceRenderData::from_preview_input_with_assets(
+        &p_direct,
+        &HashMap::new(),
+        default_logo_data_uri(),
+        None,
+    ));
+    assert!(svg_direct.contains("Amount Paid"));
+    assert!(!svg_direct.contains("Down Payment"));
+
+    // 2. Split DP + Settlement
+    let mut split_paid = direct_paid.clone();
+    split_paid.down_payment = 400_000.0;
+    split_paid.settlement_amount = 600_000.0;
+    let c_split = compute_invoice_totals(&split_paid).expect("split paid failed");
+    assert_eq!(c_split.balance_due, 0.0);
+    assert_eq!(c_split.status, "paid");
+
+    let mut p_split = p_direct;
+    p_split.down_payment = 400_000.0;
+    p_split.settlement_amount = 600_000.0;
+    let svg_split = render_invoice_svg(&InvoiceRenderData::from_preview_input_with_assets(
+        &p_split,
+        &HashMap::new(),
+        default_logo_data_uri(),
+        None,
+    ));
+    assert!(svg_split.contains("Down Payment"));
+    assert!(svg_split.contains("Settlement"));
+
+    // 3. Reject negative settlement or DP + settlement > total
+    let mut neg_settlement = direct_paid.clone();
+    neg_settlement.settlement_amount = -1.0;
+    assert!(compute_invoice_totals(&neg_settlement).is_err());
+
+    let mut over_total = direct_paid;
+    over_total.down_payment = 600_000.0;
+    over_total.settlement_amount = 500_000.0;
+    assert!(compute_invoice_totals(&over_total).is_err());
 }

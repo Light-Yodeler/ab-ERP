@@ -347,6 +347,7 @@ CREATE TABLE IF NOT EXISTS invoices (
     subtotal REAL NOT NULL DEFAULT 0,
     total_amount REAL NOT NULL DEFAULT 0,
     down_payment REAL NOT NULL DEFAULT 0,
+    settlement_amount REAL NOT NULL DEFAULT 0,
     balance_due REAL NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid', 'dp', 'paid', 'void')),
     notes TEXT,
@@ -413,8 +414,8 @@ CREATE TABLE IF NOT EXISTS invoice_bank_accounts (
 );
 ```
 
-### Skema Cloud Cloudflare D1 (`invoice-cloud/migrations/0001_init.sql` & `0002_login_rate_limit.sql`, 10 Tabel)
-Database D1 hanya menyimpan data terkait modul Invoice dan akun Cloud (tidak menyimpan `transactions`, `room_reservations`, `import_logs`, maupun `training_certificates`). Selain tabel `users` (dengan kolom `token_version` untuk invalidasi token saat ganti PIN), `invoice_settings`, `invoices`, `invoice_items`, `invoice_sequences`, `invoice_holds`, `invoice_catalog_items`, dan `invoice_bank_accounts` yang strukturnya selaras dengan SQLite lokal, D1 menambahkan tabel `invoice_assets` dan `login_attempts`:
+### Skema Cloud Cloudflare D1 (`invoice-cloud/migrations/0001_init.sql`, `0002_login_rate_limit.sql`, & `0003_invoice_settlement.sql`, 10 Tabel)
+Database D1 hanya menyimpan data terkait modul Invoice dan akun Cloud (tidak menyimpan `transactions`, `room_reservations`, `import_logs`, maupun `training_certificates`). Selain tabel `users` (dengan kolom `token_version` untuk invalidasi token saat ganti PIN), `invoice_settings`, `invoices` (memisahkan `down_payment` dan `settlement_amount`), `invoice_items`, `invoice_sequences`, `invoice_holds`, `invoice_catalog_items`, dan `invoice_bank_accounts` yang strukturnya selaras dengan SQLite lokal, D1 menambahkan tabel `invoice_assets` dan `login_attempts`:
 ```sql
 CREATE TABLE IF NOT EXISTS invoice_assets (
     asset_key TEXT PRIMARY KEY CHECK(asset_key IN ('logo', 'signature')),

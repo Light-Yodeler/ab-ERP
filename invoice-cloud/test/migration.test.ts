@@ -202,7 +202,8 @@ describe("POST /api/migration/import", () => {
           tax_amount: 130_000,
           subtotal: 1_300_000,
           total_amount: 1_430_000,
-          down_payment: 1_430_000,
+          down_payment: 430_000,
+          settlement_amount: 1_000_000,
           balance_due: 0,
           status: "paid",
           notes: "Legacy paid room invoice",
@@ -439,6 +440,8 @@ describe("POST /api/migration/import", () => {
         invoice_no: string;
         status: string;
         total_amount: number;
+        down_payment: number;
+        settlement_amount: number;
         created_by: string | null;
         items: Array<{ description: string; line_total: number }>;
       }>;
@@ -454,6 +457,8 @@ describe("POST /api/migration/import", () => {
     expect(legacyRoom).toBeDefined();
     expect(legacyRoom?.status).toBe("paid");
     expect(legacyRoom?.total_amount).toBe(1_430_000);
+    expect(legacyRoom?.down_payment).toBe(430_000);
+    expect(legacyRoom?.settlement_amount).toBe(1_000_000);
     expect(legacyRoom?.created_by).toBe("budi");
     expect(legacyRoom?.items).toHaveLength(1);
     expect(legacyRoom?.items[0].line_total).toBe(1_300_000);

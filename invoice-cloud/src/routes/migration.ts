@@ -625,10 +625,10 @@ async function importInvoices(
           `INSERT INTO invoices
            (invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
             check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
-            tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+            tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, settlement_amount, balance_due,
             status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
             issued_city, signer_name, signer_title, signature_mode, created_by, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)`
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)`
         )
         .bind(
           invoiceNo,
@@ -649,6 +649,7 @@ async function importInvoices(
           computed.subtotal,
           computed.total_amount,
           computed.down_payment,
+          computed.settlement_amount,
           computed.balance_due,
           finalStatus,
           computed.notes,

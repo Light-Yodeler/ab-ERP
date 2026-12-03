@@ -43,6 +43,7 @@ interface DbInvoiceRow {
   subtotal: number;
   total_amount: number;
   down_payment: number;
+  settlement_amount: number;
   balance_due: number;
   status: string;
   notes: string | null;
@@ -97,7 +98,7 @@ interface ResolvedInvoiceDefaults {
 const INVOICE_SELECT_COLUMNS = `
   id, invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
   check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
-  tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+  tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, settlement_amount, balance_due,
   status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
   issued_city, signer_name, signer_title, signature_mode,
   created_by, created_at, updated_at
@@ -303,10 +304,10 @@ function buildCreateBatchStatements(
         `INSERT INTO invoices
          (invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
           check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
-          tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+          tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, settlement_amount, balance_due,
           status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
           issued_city, signer_name, signer_title, signature_mode, created_by, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)`
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)`
       )
       .bind(
         invoiceNo,
@@ -327,6 +328,7 @@ function buildCreateBatchStatements(
         computed.subtotal,
         computed.total_amount,
         computed.down_payment,
+        computed.settlement_amount,
         computed.balance_due,
         computed.status,
         computed.notes,
@@ -747,18 +749,19 @@ invoiceRoutes.put("/:id", async (c) => {
            subtotal = ?14,
            total_amount = ?15,
            down_payment = ?16,
-           balance_due = ?17,
-           status = ?18,
-           notes = ?19,
-           bank_name = ?20,
-           bank_account_name = ?21,
-           bank_account_number = ?22,
-           issued_city = ?23,
-           signer_name = ?24,
-           signer_title = ?25,
-           signature_mode = ?26,
-           updated_at = ?27
-       WHERE id = ?28 AND status != 'void'`
+           settlement_amount = ?17,
+           balance_due = ?18,
+           status = ?19,
+           notes = ?20,
+           bank_name = ?21,
+           bank_account_name = ?22,
+           bank_account_number = ?23,
+           issued_city = ?24,
+           signer_name = ?25,
+           signer_title = ?26,
+           signature_mode = ?27,
+           updated_at = ?28
+       WHERE id = ?29 AND status != 'void'`
     ).bind(
       computed.bill_to,
       computed.bill_to_contact,
@@ -776,6 +779,7 @@ invoiceRoutes.put("/:id", async (c) => {
       computed.subtotal,
       computed.total_amount,
       computed.down_payment,
+      computed.settlement_amount,
       computed.balance_due,
       computed.status,
       computed.notes,
@@ -854,7 +858,7 @@ invoiceRoutes.patch("/:id/status", requireAdmin, async (c) => {
       `UPDATE invoices
        SET status = CASE
              WHEN total_amount > 0 AND balance_due <= 0 THEN 'paid'
-             WHEN down_payment > 0 THEN 'dp'
+             WHEN down_payment > 0 OR settlement_amount > 0 THEN 'dp'
              ELSE 'unpaid'
            END,
            updated_at = ?1

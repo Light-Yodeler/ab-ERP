@@ -32,6 +32,7 @@ interface InvoiceRow {
   subtotal: number;
   total_amount: number;
   down_payment: number;
+  settlement_amount: number;
   balance_due: number;
   status: string;
   notes: string | null;
@@ -459,6 +460,47 @@ describe("invoices numbering, calculation parity, and CRUD routes", () => {
     expect(unpaidRes.status).toBe(201);
     expect(((await unpaidRes.json()) as InvoiceRow).status).toBe("unpaid");
 
+    // 3b) Direct full settlement (DP stays 0) & split DP + settlement
+    const directPaidRes = await SELF.fetch("https://example.com/api/invoices", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(
+        makeRestoInput({
+          down_payment: 0,
+          settlement_amount: 135_000,
+        })
+      ),
+    });
+    expect(directPaidRes.status).toBe(201);
+    const directPaid = (await directPaidRes.json()) as InvoiceRow;
+    expect(directPaid.down_payment).toBe(0);
+    expect(directPaid.settlement_amount).toBe(135_000);
+    expect(directPaid.balance_due).toBe(0);
+    expect(directPaid.status).toBe("paid");
+
+    const splitPaidRes = await SELF.fetch("https://example.com/api/invoices", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(
+        makeRestoInput({
+          down_payment: 50_000,
+          settlement_amount: 85_000,
+        })
+      ),
+    });
+    expect(splitPaidRes.status).toBe(201);
+    const splitPaid = (await splitPaidRes.json()) as InvoiceRow;
+    expect(splitPaid.down_payment).toBe(50_000);
+    expect(splitPaid.settlement_amount).toBe(85_000);
+    expect(splitPaid.balance_due).toBe(0);
+    expect(splitPaid.status).toBe("paid");
+
     // 4) Boundary rejections
     const invalidCases: Array<[string, Record<string, unknown>]> = [
       [
@@ -473,6 +515,11 @@ describe("invoices numbering, calculation parity, and CRUD routes", () => {
         }),
       ],
       ["negative DP", makeRestoInput({ down_payment: -1 })],
+      ["negative settlement", makeRestoInput({ settlement_amount: -1 })],
+      [
+        "DP + settlement > total",
+        makeRestoInput({ down_payment: 100_000, settlement_amount: 50_000 }),
+      ],
       [
         "check_out < check_in",
         makeRoomInput({

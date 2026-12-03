@@ -336,6 +336,7 @@ pub fn init_db_with_migration(db_path: &Path, auto_migrate: bool) -> Result<Conn
             subtotal REAL NOT NULL DEFAULT 0,
             total_amount REAL NOT NULL DEFAULT 0,
             down_payment REAL NOT NULL DEFAULT 0,
+            settlement_amount REAL NOT NULL DEFAULT 0,
             balance_due REAL NOT NULL DEFAULT 0,
             status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('unpaid', 'dp', 'paid', 'void')),
             notes TEXT,
@@ -417,6 +418,20 @@ pub fn init_db_with_migration(db_path: &Path, auto_migrate: bool) -> Result<Conn
     let _ = conn.execute("ALTER TABLE training_certificates ADD COLUMN program_type_code TEXT", []);
     let _ = conn.execute("ALTER TABLE training_certificates ADD COLUMN issued_city TEXT", []);
     let _ = conn.execute("ALTER TABLE training_certificates ADD COLUMN body_template TEXT", []);
+    if conn
+        .execute(
+            "ALTER TABLE invoices ADD COLUMN settlement_amount REAL NOT NULL DEFAULT 0",
+            [],
+        )
+        .is_ok()
+    {
+        let _ = conn.execute(
+            "UPDATE invoices
+             SET settlement_amount = down_payment, down_payment = 0
+             WHERE status = 'paid' AND total_amount > 0 AND down_payment >= total_amount AND settlement_amount = 0",
+            [],
+        );
+    }
     // Backfill period for legacy import_logs from transactions
     let _ = conn.execute(
         "UPDATE import_logs 
@@ -2883,20 +2898,21 @@ fn map_invoice_row_without_items(
         subtotal: row.get(16)?,
         total_amount: row.get(17)?,
         down_payment: row.get(18)?,
-        balance_due: row.get(19)?,
-        status: row.get(20)?,
-        notes: row.get(21)?,
-        bank_name: row.get(22)?,
-        bank_account_name: row.get(23)?,
-        bank_account_number: row.get(24)?,
-        payment_note: row.get(25)?,
-        issued_city: row.get(26)?,
-        signer_name: row.get(27)?,
-        signer_title: row.get(28)?,
-        signature_mode: row.get(29)?,
-        created_by: row.get(30)?,
-        created_at: row.get(31)?,
-        updated_at: row.get(32)?,
+        settlement_amount: row.get(19)?,
+        balance_due: row.get(20)?,
+        status: row.get(21)?,
+        notes: row.get(22)?,
+        bank_name: row.get(23)?,
+        bank_account_name: row.get(24)?,
+        bank_account_number: row.get(25)?,
+        payment_note: row.get(26)?,
+        issued_city: row.get(27)?,
+        signer_name: row.get(28)?,
+        signer_title: row.get(29)?,
+        signature_mode: row.get(30)?,
+        created_by: row.get(31)?,
+        created_at: row.get(32)?,
+        updated_at: row.get(33)?,
         items: Vec::new(),
     })
 }
@@ -2919,7 +2935,7 @@ pub fn get_invoice_by_id(conn: &Connection, id: i64) -> Result<crate::invoice::I
         .query_row(
             "SELECT id, invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
                     check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
-                    tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+                    tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, settlement_amount, balance_due,
                     status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
                     issued_city, signer_name, signer_title, signature_mode,
                     created_by, created_at, updated_at
@@ -3053,10 +3069,10 @@ pub fn create_invoice(
         "INSERT INTO invoices
          (invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
           check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
-          tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+          tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, settlement_amount, balance_due,
           status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
           issued_city, signer_name, signer_title, signature_mode, created_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
         params![
             invoice_no,
             computed.invoice_type,
@@ -3076,6 +3092,7 @@ pub fn create_invoice(
             computed.subtotal,
             computed.total_amount,
             computed.down_payment,
+            computed.settlement_amount,
             computed.balance_due,
             computed.status,
             computed.notes,
@@ -3188,18 +3205,19 @@ pub fn update_invoice(
              subtotal = ?14,
              total_amount = ?15,
              down_payment = ?16,
-             balance_due = ?17,
-             status = ?18,
-             notes = ?19,
-             bank_name = ?20,
-             bank_account_name = ?21,
-             bank_account_number = ?22,
-             issued_city = ?23,
-             signer_name = ?24,
-             signer_title = ?25,
-             signature_mode = ?26,
+             settlement_amount = ?17,
+             balance_due = ?18,
+             status = ?19,
+             notes = ?20,
+             bank_name = ?21,
+             bank_account_name = ?22,
+             bank_account_number = ?23,
+             issued_city = ?24,
+             signer_name = ?25,
+             signer_title = ?26,
+             signature_mode = ?27,
              updated_at = datetime('now', 'localtime')
-         WHERE id = ?27 AND status != 'void'",
+         WHERE id = ?28 AND status != 'void'",
             params![
                 computed.bill_to,
                 computed.bill_to_contact,
@@ -3217,6 +3235,7 @@ pub fn update_invoice(
                 computed.subtotal,
                 computed.total_amount,
                 computed.down_payment,
+                computed.settlement_amount,
                 computed.balance_due,
                 computed.status,
                 computed.notes,
@@ -3276,7 +3295,7 @@ pub fn set_invoice_status(
         "activate" | "active" => {
             if existing.total_amount > 0.0 && existing.balance_due <= 0.0 {
                 "paid"
-            } else if existing.down_payment > 0.0 {
+            } else if existing.down_payment > 0.0 || existing.settlement_amount > 0.0 {
                 "dp"
             } else {
                 "unpaid"
@@ -3390,7 +3409,7 @@ pub fn get_paginated_invoices(
     let items_sql = format!(
         "SELECT id, invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
                 check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
-                tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+                tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, settlement_amount, balance_due,
                 status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
                 issued_city, signer_name, signer_title, signature_mode,
                 created_by, created_at, updated_at
@@ -3995,7 +4014,7 @@ pub fn export_all_local_invoices_with_items(
         .prepare(
             "SELECT id, invoice_no, invoice_type, bill_to, bill_to_contact, issue_date, payment_due,
                     check_in_date, check_out_date, event_date, discount_type, discount_value, discount_amount,
-                    tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, balance_due,
+                    tax_enabled, tax_rate, tax_amount, subtotal, total_amount, down_payment, settlement_amount, balance_due,
                     status, notes, bank_name, bank_account_name, bank_account_number, payment_note,
                     issued_city, signer_name, signer_title, signature_mode,
                     created_by, created_at, updated_at

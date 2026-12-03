@@ -532,6 +532,20 @@ pub fn render_invoice_svg(data: &InvoiceRenderData) -> String {
         sum_y += sum_step;
     }
 
+    if data.settlement_amount > 0.0 {
+        let st_label = if data.down_payment > 0.0 {
+            "Settlement"
+        } else {
+            "Amount Paid"
+        };
+        svg_body.push_str(&format!(
+            "<text x=\"{sum_label_x:.2}\" y=\"{sum_y:.2}\" font-family=\"'Roboto', sans-serif\" font-weight=\"400\" font-size=\"{sum_fs:.3}\" fill=\"#4B5563\">{st_label}</text>\
+<text x=\"{col_total_rx:.2}\" y=\"{sum_y:.2}\" text-anchor=\"end\" font-family=\"'Roboto', sans-serif\" font-weight=\"400\" font-size=\"{sum_fs:.3}\" fill=\"#15803D\">-Rp {st}</text>",
+            st = escape_xml(&format_idr(data.settlement_amount)),
+        ));
+        sum_y += sum_step;
+    }
+
     // Bold Total Due row (no surrounding box)
     let due_line_y = sum_y - 2.6;
     let due_fs = pt(if compact { 9.2 } else { 10.0 });

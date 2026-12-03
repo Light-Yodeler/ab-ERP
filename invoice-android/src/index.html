@@ -224,8 +224,13 @@
 
             <div class="field-group">
               <label for="inv-down-payment" class="field-label">Uang Muka / DP (Rp)</label>
+              <input type="number" id="inv-down-payment" class="field-control font-mono" min="0" step="1000" value="0" />
+            </div>
+
+            <div class="field-group">
+              <label for="inv-settlement" class="field-label">Pelunasan (Rp)</label>
               <div class="inline-field-row">
-                <input type="number" id="inv-down-payment" class="field-control font-mono" min="0" step="1000" value="0" />
+                <input type="number" id="inv-settlement" class="field-control font-mono" min="0" step="1000" value="0" />
                 <button type="button" id="btn-mark-paid" class="btn btn-secondary">Tandai Lunas</button>
               </div>
             </div>
@@ -291,6 +296,10 @@
             <div id="sum-dp-row" class="summary-row hidden">
               <span>Uang Muka (DP)</span>
               <strong id="sum-dp" class="font-mono">-Rp 0</strong>
+            </div>
+            <div id="sum-settlement-row" class="summary-row hidden">
+              <span id="sum-settlement-label">Pelunasan</span>
+              <strong id="sum-settlement" class="font-mono">-Rp 0</strong>
             </div>
             <div id="sum-due-box" class="summary-due-row">
               <span>Sisa Tagihan</span>

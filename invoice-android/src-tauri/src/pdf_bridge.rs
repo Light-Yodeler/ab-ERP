@@ -346,6 +346,7 @@ mod tests {
             tax_enabled: false,
             tax_rate: 10.0,
             down_payment: 0.0,
+            settlement_amount: 0.0,
             notes: None,
             signature_mode: Some("none".to_string()),
             signer_name: None,

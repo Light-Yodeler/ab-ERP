@@ -1509,8 +1509,13 @@
 
                 <div class="cert-field-group is-full">
                   <label for="inv-down-payment" class="cert-field-label">Uang Muka / DP (Rp)</label>
+                  <input type="number" id="inv-down-payment" class="cert-field-control font-mono" min="0" step="1" value="0">
+                </div>
+
+                <div class="cert-field-group is-full">
+                  <label for="inv-settlement" class="cert-field-label">Pelunasan (Rp)</label>
                   <div class="cert-inline-input">
-                    <input type="number" id="inv-down-payment" class="cert-field-control font-mono" min="0" step="1" value="0">
+                    <input type="number" id="inv-settlement" class="cert-field-control font-mono" min="0" step="1" value="0">
                     <button type="button" id="btn-inv-mark-paid" class="btn btn-secondary btn-sm">Tandai Lunas</button>
                   </div>
                 </div>
@@ -1537,6 +1542,10 @@
                 <div id="inv-sum-dp-row" class="inv-summary-row hidden">
                   <span>Uang Muka (DP)</span>
                   <strong id="inv-sum-dp" class="font-mono">-Rp 0</strong>
+                </div>
+                <div id="inv-sum-settlement-row" class="inv-summary-row hidden">
+                  <span id="inv-sum-settlement-label">Pelunasan</span>
+                  <strong id="inv-sum-settlement" class="font-mono">-Rp 0</strong>
                 </div>
                 <div id="inv-summary-due-box" class="inv-summary-row inv-summary-due">
                   <span>Sisa Tagihan</span>
@@ -1661,6 +1670,7 @@
                   <th>Tanggal &amp; Periode</th>
                   <th style="text-align: right;">Total</th>
                   <th style="text-align: right;">DP</th>
+                  <th style="text-align: right;">Pelunasan</th>
                   <th style="text-align: right;">Sisa Tagihan</th>
                   <th>Status</th>
                   <th>Aksi</th>
@@ -1668,7 +1678,7 @@
               </thead>
               <tbody id="inv-history-body">
                 <tr>
-                  <td colspan="9" class="text-center text-muted">Memuat riwayat invoice...</td>
+                  <td colspan="10" class="text-center text-muted">Memuat riwayat invoice...</td>
                 </tr>
               </tbody>
             </table>

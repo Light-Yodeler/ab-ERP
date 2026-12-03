@@ -8,6 +8,12 @@ Kategori yang dipakai: `Added` (fitur baru), `Changed` (perilaku berubah), `Fixe
 
 ## [Unreleased]
 
+### Changed
+* **Pemisahan Kolom DP (`down_payment`) dan Pelunasan (`settlement_amount`) pada Invoice (`FEAT-11`)** (`invoice-core/src/models.rs`, `invoice-core/src/calculator.rs`, `invoice-core/src/renderer.rs`, `src-tauri/src/db.rs`, `invoice-cloud/migrations/0003_invoice_settlement.sql`, `invoice-cloud/src/calculator.ts`, `invoice-cloud/src/routes/invoices.ts`, `invoice-cloud/src/routes/migration.ts`, `src/index.html`, `src/app.js`, `invoice-android/src/index.html`, `invoice-android/src/app.js`): Memisahkan pencatatan Uang Muka (DP) dari Pelunasan penuh/akhir di SQLite, Cloudflare D1 (beserta backfill otomatis invoice lunas penuh lama), Worker API, renderer SVG/PDF (`Down Payment` + `Settlement` / `Amount Paid`), Desktop UI, dan Android UI sehingga tombol **Tandai Lunas** mengisi kolom **Pelunasan** sebesar `Total - DP` tanpa menimpa DP.
+
+### Fixed
+* **Scroll Containment macOS WKWebView (`src/style.css`)**: Mengunci `overflow: hidden` dan `overscroll-behavior: none` pada root `html, body` serta menambahkan `min-height: 0` dan `overscroll-behavior` containment pada `.app-main-view` dan `.modal-body` untuk mencegah layar terpotong horizontal saat *fast momentum scroll* di macOS.
+
 ---
 
 ## [2.0.0] - 2026-12-02

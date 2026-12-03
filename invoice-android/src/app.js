@@ -435,8 +435,9 @@
         const tax_amount = p.tax_enabled ? Math.round(base * (Number(p.tax_rate) || 0) / 100) : 0;
         const total_amount = base + tax_amount;
         const down_payment = Math.min(total_amount, Math.round(Number(p.down_payment) || 0));
-        const balance_due = Math.max(0, total_amount - down_payment);
-        const status = total_amount > 0 && balance_due === 0 ? 'paid' : (down_payment > 0 ? 'dp' : 'unpaid');
+        const settlement_amount = Math.min(Math.max(0, total_amount - down_payment), Math.round(Number(p.settlement_amount) || 0));
+        const balance_due = Math.max(0, total_amount - down_payment - settlement_amount);
+        const status = total_amount > 0 && balance_due === 0 ? 'paid' : (down_payment > 0 || settlement_amount > 0 ? 'dp' : 'unpaid');
         if (cmd === 'update_invoice') {
           const idx = mockStore.invoices.findIndex((inv) => inv.id === args.id);
           if (idx >= 0) {
@@ -448,6 +449,7 @@
               tax_amount,
               total_amount,
               down_payment,
+              settlement_amount,
               balance_due,
               status,
               items,
@@ -466,6 +468,7 @@
           tax_amount,
           total_amount,
           down_payment,
+          settlement_amount,
           balance_due,
           status,
           bank_name: p.bank_name || mockStore.settings.bank_name,
@@ -511,7 +514,7 @@
       case 'set_invoice_status': {
         const row = mockStore.invoices.find((r) => r.id === args.id);
         if (row) {
-          row.status = args.status === 'void' ? 'void' : (row.balance_due === 0 && row.total_amount > 0 ? 'paid' : (row.down_payment > 0 ? 'dp' : 'unpaid'));
+          row.status = args.status === 'void' ? 'void' : (row.balance_due === 0 && row.total_amount > 0 ? 'paid' : (row.down_payment > 0 || (row.settlement_amount || 0) > 0 ? 'dp' : 'unpaid'));
         }
         return row;
       }
@@ -680,6 +683,7 @@
       tax_enabled: Boolean($('inv-tax-enabled')?.checked),
       tax_rate: Number($('inv-tax-rate')?.value) || 0,
       down_payment: Number($('inv-down-payment')?.value) || 0,
+      settlement_amount: Number($('inv-settlement')?.value) || 0,
       signature_mode: raw('inv-signature-mode') || 'digital',
       bank_sel: raw('inv-bank-select'),
       bank_name: bank.bank_name || '',
@@ -982,7 +986,9 @@
 
     const dpRaw = Math.max(0, Math.round(Number($('inv-down-payment')?.value) || 0));
     const downPayment = Math.min(totalAmount, dpRaw);
-    const balanceDue = Math.max(0, totalAmount - downPayment);
+    const settlementRaw = Math.max(0, Math.round(Number($('inv-settlement')?.value) || 0));
+    const settlementAmount = Math.min(Math.max(0, totalAmount - downPayment), settlementRaw);
+    const balanceDue = Math.max(0, totalAmount - downPayment - settlementAmount);
 
     return {
       subtotal,
@@ -994,6 +1000,8 @@
       taxAmount,
       totalAmount,
       downPayment,
+      settlementAmount,
+      settlementRaw,
       balanceDue,
     };
   }
@@ -1012,11 +1020,14 @@
     $('sum-tax').textContent = formatRupiah(t.taxAmount);
     $('sum-total').textContent = formatRupiah(t.totalAmount);
     $('sum-dp').textContent = `-${formatRupiah(t.downPayment)}`;
+    if ($('sum-settlement-label')) $('sum-settlement-label').textContent = t.downPayment > 0 ? 'Pelunasan' : 'Pembayaran';
+    if ($('sum-settlement')) $('sum-settlement').textContent = `-${formatRupiah(t.settlementAmount)}`;
     $('sum-balance').textContent = formatRupiah(t.balanceDue);
 
     $('sum-discount-row')?.classList.toggle('hidden', t.discountAmount <= 0);
     $('sum-tax-row')?.classList.toggle('hidden', !t.taxEnabled);
     $('sum-dp-row')?.classList.toggle('hidden', t.downPayment <= 0);
+    $('sum-settlement-row')?.classList.toggle('hidden', t.settlementAmount <= 0);
     $('sum-due-box')?.classList.toggle('is-paid', t.totalAmount > 0 && t.balanceDue <= 0);
 
     const markPaidBtn = $('btn-mark-paid');
@@ -1341,6 +1352,7 @@
     $('inv-tax-enabled').checked = false;
     $('inv-tax-rate').value = String(state.settings?.default_tax_rate ?? 10);
     $('inv-down-payment').value = '0';
+    if ($('inv-settlement')) $('inv-settlement').value = '0';
     $('inv-signature-mode').value = state.settings?.signature_mode || 'digital';
     $('inv-notes').value = '';
     populateBankSelect();
@@ -1389,6 +1401,7 @@
       tax_enabled: Boolean($('inv-tax-enabled')?.checked),
       tax_rate: Math.max(0, Number($('inv-tax-rate')?.value) || 0),
       down_payment: Math.max(0, Number($('inv-down-payment')?.value) || 0),
+      settlement_amount: Math.max(0, Number($('inv-settlement')?.value) || 0),
       notes: ($('inv-notes')?.value || '').trim() || null,
       signature_mode: $('inv-signature-mode')?.value || state.settings?.signature_mode || 'digital',
       signer_name: null,
@@ -1424,6 +1437,7 @@
       tax_enabled: Boolean(row.tax_enabled),
       tax_rate: Number(row.tax_rate) || 0,
       down_payment: Number(row.down_payment) || 0,
+      settlement_amount: Number(row.settlement_amount) || 0,
       notes: row.notes || null,
       signature_mode: row.signature_mode || 'digital',
       signer_name: row.signer_name || null,
@@ -1473,6 +1487,7 @@
     $('inv-tax-enabled').checked = Boolean(f.tax_enabled);
     $('inv-tax-rate').value = String(f.tax_rate ?? state.settings?.default_tax_rate ?? 10);
     $('inv-down-payment').value = String(f.down_payment || 0);
+    if ($('inv-settlement')) $('inv-settlement').value = String(f.settlement_amount || 0);
     $('inv-signature-mode').value = f.signature_mode || state.settings?.signature_mode || 'digital';
     $('inv-notes').value = f.notes || '';
 
@@ -1539,6 +1554,7 @@
     $('inv-tax-enabled').checked = Boolean(row.tax_enabled);
     $('inv-tax-rate').value = String(row.tax_rate ?? state.settings?.default_tax_rate ?? 10);
     $('inv-down-payment').value = asEdit ? String(row.down_payment || 0) : '0';
+    if ($('inv-settlement')) $('inv-settlement').value = asEdit ? String(row.settlement_amount || 0) : '0';
     $('inv-signature-mode').value = row.signature_mode || 'digital';
     $('inv-notes').value = row.notes || '';
 
@@ -1621,6 +1637,11 @@
     if (rawDp < 0) return { message: 'Uang Muka (DP) tidak boleh negatif.', field: $('inv-down-payment') };
     if (Math.round(rawDp) > t.totalAmount) {
       return { message: 'Uang Muka (DP) tidak boleh melebihi Total tagihan.', field: $('inv-down-payment') };
+    }
+    const rawSettlement = Number($('inv-settlement')?.value) || 0;
+    if (rawSettlement < 0) return { message: 'Pelunasan tidak boleh negatif.', field: $('inv-settlement') };
+    if (Math.round(rawDp) + Math.round(rawSettlement) > t.totalAmount) {
+      return { message: 'Total DP dan Pelunasan tidak boleh melebihi Total tagihan.', field: $('inv-settlement') };
     }
     return null;
   }
@@ -1939,7 +1960,8 @@
       <div class="detail-row"><span>${isRoom ? 'Menginap' : 'Tanggal Acara'}</span><span class="font-mono">${escapeHtml(periodLine)}</span></div>
       <div class="detail-items-box">${itemsHtml}</div>
       <div class="detail-row"><span>Total Tagihan</span><strong class="font-mono">${escapeHtml(formatRupiah(row.total_amount))}</strong></div>
-      <div class="detail-row"><span>DP Dibayar</span><span class="font-mono">${escapeHtml(formatRupiah(row.down_payment))}</span></div>
+      <div class="detail-row"><span>Uang Muka (DP)</span><span class="font-mono">${escapeHtml(formatRupiah(row.down_payment))}</span></div>
+      <div class="detail-row"><span>Pelunasan</span><span class="font-mono">${escapeHtml(formatRupiah(row.settlement_amount || 0))}</span></div>
       <div class="detail-row"><span>Sisa Tagihan</span><strong class="font-mono">${escapeHtml(formatRupiah(row.balance_due))}</strong></div>
       ${row.notes ? `<div class="detail-row"><span>Catatan</span><span>${escapeHtml(row.notes)}</span></div>` : ''}
     `;
@@ -2469,10 +2491,12 @@
     $('btn-mark-paid')?.addEventListener('click', () => {
       const totals = recalcSummaryUI();
       if (totals.totalAmount <= 0) return;
-      $('inv-down-payment').value = String(totals.totalAmount);
+      const dp = Math.min(totals.totalAmount, Math.max(0, Math.round(Number($('inv-down-payment')?.value) || 0)));
+      const remaining = Math.max(0, totals.totalAmount - dp);
+      if ($('inv-settlement')) $('inv-settlement').value = String(remaining);
       recalcSummaryUI();
       syncDirtyUI();
-      showToast('DP disamakan dengan total tagihan (Lunas). Tekan Simpan Invoice untuk menyimpan.', 'info');
+      showToast('Pelunasan diisi sebesar sisa tagihan (Lunas). Tekan Simpan Invoice untuk menyimpan.', 'info');
     });
 
     $('inv-bank-select')?.addEventListener('change', () => {
@@ -2523,6 +2547,7 @@
       syncActiveHoldBanner();
       $('inv-no').value = '';
       $('inv-down-payment').value = '0';
+      if ($('inv-settlement')) $('inv-settlement').value = '0';
       $('inv-issue-date').value = getLocalDateStr(0);
       recalcSummaryUI();
       await refreshNextInvoiceNo();

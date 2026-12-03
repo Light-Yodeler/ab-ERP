@@ -284,10 +284,18 @@ pub fn compute_invoice_totals(input: &InvoiceInput) -> Result<ComputedInvoice, S
         return Err("Down Payment (DP) tidak boleh melebihi Total tagihan.".to_string());
     }
 
-    let balance_due = (total_amount - down_payment).max(0.0);
+    if !input.settlement_amount.is_finite() || input.settlement_amount < 0.0 {
+        return Err("Pelunasan tidak boleh negatif.".to_string());
+    }
+    let settlement_amount = input.settlement_amount.round();
+    if down_payment + settlement_amount > total_amount {
+        return Err("Total DP dan Pelunasan tidak boleh melebihi Total tagihan.".to_string());
+    }
+
+    let balance_due = (total_amount - down_payment - settlement_amount).max(0.0);
     let status = if total_amount > 0.0 && balance_due <= 0.0 {
         "paid".to_string()
-    } else if down_payment > 0.0 {
+    } else if down_payment > 0.0 || settlement_amount > 0.0 {
         "dp".to_string()
     } else {
         "unpaid".to_string()
@@ -314,6 +322,7 @@ pub fn compute_invoice_totals(input: &InvoiceInput) -> Result<ComputedInvoice, S
         subtotal,
         total_amount,
         down_payment,
+        settlement_amount,
         balance_due,
         status,
         notes: non_empty_opt(input.notes.as_deref()),
@@ -360,6 +369,7 @@ fn render_data_from_parts(
         tax_amount: computed.tax_amount,
         total_amount: computed.total_amount,
         down_payment: computed.down_payment,
+        settlement_amount: computed.settlement_amount,
         balance_due: computed.balance_due,
         status: if is_void {
             "void".to_string()
@@ -450,6 +460,7 @@ pub fn compute_preview_lenient(
         tax_enabled: input.tax_enabled,
         tax_rate: input.tax_rate.clamp(0.0, 100.0),
         down_payment: input.down_payment.max(0.0),
+        settlement_amount: input.settlement_amount.max(0.0),
         notes: input.notes.clone(),
         signature_mode: input.signature_mode.clone().or(Some(default_sig_mode)),
         signer_name: input.signer_name.clone(),
@@ -546,10 +557,15 @@ pub fn compute_preview_lenient(
     };
     let total_amount = tax_base + tax_amount;
     let down_payment = input.down_payment.max(0.0).round().min(total_amount);
-    let balance_due = (total_amount - down_payment).max(0.0);
+    let settlement_amount = input
+        .settlement_amount
+        .max(0.0)
+        .round()
+        .min((total_amount - down_payment).max(0.0));
+    let balance_due = (total_amount - down_payment - settlement_amount).max(0.0);
     let auto_status = if total_amount > 0.0 && balance_due <= 0.0 {
         "paid"
-    } else if down_payment > 0.0 {
+    } else if down_payment > 0.0 || settlement_amount > 0.0 {
         "dp"
     } else {
         "unpaid"
@@ -591,6 +607,7 @@ pub fn compute_preview_lenient(
         subtotal,
         total_amount,
         down_payment,
+        settlement_amount,
         balance_due,
         status: auto_status.to_string(),
         notes: non_empty_opt(input.notes.as_deref()),
