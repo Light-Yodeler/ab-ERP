@@ -24,10 +24,10 @@
     settings: {
       business_name: 'ANDA BUNGALOWS & RESTAURANT',
       business_address: 'Jalan Pariwisata Pantai Kuta, Lombok Tengah, NTB',
-      contact_number: 'HP/WhatsApp: +62818-0578-3810',
+      contact_number: 'HP/WhatsApp: +62000-0000-0000',
       bank_name: 'Bank BRI',
-      bank_account_name: 'Muhammad Syahid Rama',
-      bank_account_number: '0191-0109-2262-508',
+      bank_account_name: 'Sample Account Holder',
+      bank_account_number: '0000-0000-0000',
       payment_note: 'Pembayaran dapat dilakukan di tempat atau melalui transfer ke rekening bank berikut:',
       default_tax_rate: 10,
       issued_city: 'Kuta',
@@ -1830,21 +1830,30 @@
       }
     }
   }
+  function escapeCsvCell(val) {
+    let s = val === null || val === undefined ? '' : String(val);
+    const trimmedStart = s.replace(/^\s+/, '');
+    const needsFormulaGuard =
+      /^[=+\-@\t\r]/.test(s) || /^[=+\-@\t\r]/.test(trimmedStart);
+    const safe = needsFormulaGuard ? `'${s}` : s;
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+
   function exportRecapToCsv() {
     if (!state.currentRecap) return;
     const r = state.currentRecap;
     const taxPct = `${(r.tax_rate * 100).toFixed(0)}%`;
     let csv = `Laporan Rekapitulasi Pendapatan & Pajak Daerah\n`;
-    csv += `Unit Usaha,"${r.unit_name}"\nMasa Pajak,"${r.month_name}"\nNomor Dokumen,"${r.document_number}"\n\n`;
+    csv += `Unit Usaha,${escapeCsvCell(r.unit_name)}\nMasa Pajak,${escapeCsvCell(r.month_name)}\nNomor Dokumen,${escapeCsvCell(r.document_number)}\n\n`;
     csv += `Hari Ke,Tanggal,Hari,Omset Harian,Status,Akumulasi Saldo\n`;
 
     r.daily_items.forEach(it => {
-      csv += `${it.day},${it.date},${it.day_name},${it.revenue},${it.is_active ? 'Aktif' : 'Nihil'},${it.cumulative_revenue}\n`;
+      csv += `${Number(it.day) || 0},${escapeCsvCell(it.date)},${escapeCsvCell(it.day_name)},${Number(it.revenue) || 0},${it.is_active ? 'Aktif' : 'Nihil'},${Number(it.cumulative_revenue) || 0}\n`;
     });
 
-    csv += `\nTotal Omset Kotor,,,${r.total_revenue}\n`;
-    csv += `Pajak Terutang (${taxPct}),,,${r.tax_due}\n`;
-    csv += `Pendapatan Bersih,,,${r.net_revenue}\n`;
+    csv += `\nTotal Omset Kotor,,,${Number(r.total_revenue) || 0}\n`;
+    csv += `Pajak Terutang (${taxPct}),,,${Number(r.tax_due) || 0}\n`;
+    csv += `Pendapatan Bersih,,,${Number(r.net_revenue) || 0}\n`;
 
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -9137,6 +9146,7 @@
 
     document.getElementById('btn-inv-cloud-logout')?.addEventListener('click', async () => {
       try {
+        clearInvDraftFromStorage();
         const st = await invoke('invoice_cloud_logout');
         state.invCloudStatus = st;
         usersDlg?.close();

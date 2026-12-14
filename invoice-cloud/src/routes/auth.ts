@@ -243,6 +243,16 @@ authRoutes.get("/me", requireAuth, (c) => {
   return c.json(toUserProfile(c.get("user")));
 });
 
+authRoutes.post("/logout", requireAuth, async (c) => {
+  const caller = c.get("user");
+  await c.env.DB.prepare(
+    "UPDATE users SET token_version = token_version + 1 WHERE id = ?1"
+  )
+    .bind(caller.id)
+    .run();
+  return c.json({ ok: true });
+});
+
 authRoutes.put("/change-pin", requireAuth, async (c) => {
   const caller = c.get("user");
   const body = await parseJsonBody<{

@@ -954,17 +954,17 @@ fn test_excel_bounds_and_non_finite_amount_rejection() {
     // 2. Workbook with "1e309", "inf", "NaN" must never store Infinity/NaN into transactions
     let xlsx_path = temp_dir.join("non_finite_amounts.xlsx");
     let mut book = umya_spreadsheet::new_file();
-    let sheet = book.get_sheet_mut(&0).unwrap();
-    sheet.get_cell_mut("A1").set_value("Tanggal");
-    sheet.get_cell_mut("B1").set_value("Total");
-    sheet.get_cell_mut("A2").set_value("2026-10-01");
-    sheet.get_cell_mut("B2").set_value("1e309");
-    sheet.get_cell_mut("A3").set_value("2026-10-02");
-    sheet.get_cell_mut("B3").set_value("inf");
-    sheet.get_cell_mut("A4").set_value("2026-10-03");
-    sheet.get_cell_mut("B4").set_value("NaN");
-    sheet.get_cell_mut("A5").set_value("2026-10-04");
-    sheet.get_cell_mut("B5").set_value("500000");
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.cell_mut("A1").set_value("Tanggal");
+    sheet.cell_mut("B1").set_value("Total");
+    sheet.cell_mut("A2").set_value("2026-10-01");
+    sheet.cell_mut("B2").set_value("1e309");
+    sheet.cell_mut("A3").set_value("2026-10-02");
+    sheet.cell_mut("B3").set_value("inf");
+    sheet.cell_mut("A4").set_value("2026-10-03");
+    sheet.cell_mut("B4").set_value("NaN");
+    sheet.cell_mut("A5").set_value("2026-10-04");
+    sheet.cell_mut("B5").set_value("500000");
     umya_spreadsheet::writer::xlsx::write(&book, &xlsx_path).unwrap();
 
     let archive_dir = temp_dir.join("archive");

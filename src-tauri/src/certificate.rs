@@ -985,6 +985,21 @@ pub fn build_body_lines(data: &CertificateRenderData) -> Vec<String> {
     lines
 }
 
+fn is_safe_raster_data_uri(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    let rest = if let Some(b64) = trimmed.strip_prefix("data:image/png;base64,") {
+        b64
+    } else if let Some(b64) = trimmed.strip_prefix("data:image/jpeg;base64,") {
+        b64
+    } else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+}
+
 fn escape_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     for ch in input.chars() {
@@ -1279,25 +1294,33 @@ pub fn render_certificate_svg(data: &CertificateRenderData) -> String {
     let mut sig_markup = String::new();
     if data.show_signature {
         if let Some(sig_uri) = &data.signature_data_uri {
-            let sig_w = 50.0;
-            let signer_top_y = signer_y - 4.0;
-            let max_sig_top = body_bottom_y + 1.5;
-            let available = (signer_top_y - max_sig_top).max(0.0);
-            if available >= 4.0 {
-                let sig_h = available.min(20.0);
-                let sig_y = signer_top_y - sig_h;
-                let sig_x = cx - (sig_w / 2.0);
-                sig_markup = format!(
-                    "<image x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" preserveAspectRatio=\"xMidYMid meet\" href=\"{}\"/>",
-                    sig_x,
-                    sig_y,
-                    sig_w,
-                    sig_h,
-                    escape_xml(sig_uri)
-                );
+            if is_safe_raster_data_uri(sig_uri) {
+                let sig_w = 50.0;
+                let signer_top_y = signer_y - 4.0;
+                let max_sig_top = body_bottom_y + 1.5;
+                let available = (signer_top_y - max_sig_top).max(0.0);
+                if available >= 4.0 {
+                    let sig_h = available.min(20.0);
+                    let sig_y = signer_top_y - sig_h;
+                    let sig_x = cx - (sig_w / 2.0);
+                    sig_markup = format!(
+                        "<image x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" preserveAspectRatio=\"xMidYMid meet\" href=\"{}\"/>",
+                        sig_x,
+                        sig_y,
+                        sig_w,
+                        sig_h,
+                        escape_xml(sig_uri)
+                    );
+                }
             }
         }
     }
+
+    let safe_logo_uri = if is_safe_raster_data_uri(&data.logo_data_uri) {
+        data.logo_data_uri.clone()
+    } else {
+        load_logo_data_uri(Path::new("."), None)
+    };
 
     let revoked_markup = if data.is_revoked {
         format!(
@@ -1342,7 +1365,7 @@ pub fn render_certificate_svg(data: &CertificateRenderData) -> String {
         logo_y = logo_y,
         logo_w = logo_w,
         logo_h = logo_h,
-        logo_uri = escape_xml(&data.logo_data_uri),
+        logo_uri = escape_xml(&safe_logo_uri),
         cx = cx,
         brand_y = brand_y,
         brand_fs = brand_fs,

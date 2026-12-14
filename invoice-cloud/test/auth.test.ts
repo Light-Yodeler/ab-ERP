@@ -209,6 +209,22 @@ describe("auth crypto, sessions, and user routes", () => {
     expect(expiredRes.status).toBe(401);
   });
 
+  it("POST /api/auth/logout increments token_version and immediately revokes active Bearer JWT", async () => {
+    const { token } = await loginAs("staff", "1234");
+
+    const logoutRes = await SELF.fetch("https://example.com/api/auth/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(logoutRes.status).toBe(200);
+    expect(await logoutRes.json()).toEqual({ ok: true });
+
+    const reusedRes = await SELF.fetch("https://example.com/api/auth/me", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(reusedRes.status).toBe(401);
+  });
+
   it("enforces admin role guards and prevents deleting self or last admin", async () => {
     const adminLogin = await loginAs("admin", "123456");
     const staffLogin = await loginAs("staff", "1234");

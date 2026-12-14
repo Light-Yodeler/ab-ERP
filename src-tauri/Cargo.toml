@@ -52,7 +52,7 @@ base64 = "0.22"
 invoice-core = { path = "../invoice-core" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
+objc2 = { version = "0.6", features = ["exception"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

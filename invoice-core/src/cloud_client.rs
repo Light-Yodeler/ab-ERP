@@ -122,6 +122,16 @@ impl InvoiceCloudClient {
         Ok(resp)
     }
 
+    /// Revokes the active session server-side (`POST /api/auth/logout`) and clears the local token.
+    pub fn logout(&mut self) -> Result<(), String> {
+        let req = self
+            .request(Method::POST, "/api/auth/logout")
+            .timeout(Duration::from_secs(3));
+        let res = self.send_empty(req);
+        self.token = None;
+        res
+    }
+
     /// Fetches the active authenticated user's profile (`GET /api/auth/me`).
     pub fn me(&self) -> Result<CloudUserProfile, String> {
         let req = self.request(Method::GET, "/api/auth/me");

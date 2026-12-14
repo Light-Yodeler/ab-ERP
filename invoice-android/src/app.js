@@ -2114,11 +2114,15 @@
     $('cfg-signer-title').value = cfg.signer_title || '';
     $('cfg-signature-mode').value = cfg.signature_mode || 'digital';
 
+    const isSafeRasterDataUri = (uri) =>
+      typeof uri === 'string' &&
+      /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=\s]+$/i.test(uri.trim());
+
     const logoImg = $('settings-logo-preview');
     const logoBadge = $('settings-logo-badge');
     if (logoImg) {
-      if (cfg.logo_data_uri) {
-        logoImg.src = cfg.logo_data_uri;
+      if (isSafeRasterDataUri(cfg.logo_data_uri)) {
+        logoImg.src = cfg.logo_data_uri.trim();
         logoImg.classList.remove('hidden');
       } else {
         logoImg.removeAttribute('src');
@@ -2131,9 +2135,9 @@
 
     const sigImg = $('settings-sig-preview');
     const sigEmpty = $('settings-sig-empty');
-    if (cfg.signature_data_uri) {
+    if (isSafeRasterDataUri(cfg.signature_data_uri)) {
       if (sigImg) {
-        sigImg.src = cfg.signature_data_uri;
+        sigImg.src = cfg.signature_data_uri.trim();
         sigImg.classList.remove('hidden');
       }
       sigEmpty?.classList.add('hidden');

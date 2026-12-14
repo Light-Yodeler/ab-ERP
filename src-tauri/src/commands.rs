@@ -128,6 +128,32 @@ pub fn analyze_excel(
     analyze_excel_file(&file_path)
 }
 
+const MAX_SOLVER_ITEMS: usize = 5_000;
+static PRINT_IN_FLIGHT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct PrintInFlightGuard;
+
+impl PrintInFlightGuard {
+    fn try_acquire() -> Option<Self> {
+        PRINT_IN_FLIGHT
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for PrintInFlightGuard {
+    fn drop(&mut self) {
+        PRINT_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub fn solve_subset(
     state: State<'_, AppState>,
@@ -135,6 +161,13 @@ pub fn solve_subset(
     options: SolverOptions,
 ) -> Result<SolverResult, String> {
     require_authenticated(&state)?;
+    if items.len() > MAX_SOLVER_ITEMS {
+        return Err(format!(
+            "Jumlah baris solver ({}) melebihi batas maksimum {} baris.",
+            items.len(),
+            MAX_SOLVER_ITEMS
+        ));
+    }
     run_solver(&items, &options)
         .ok_or_else(|| "Gagal menemukan kombinasi subset yang memenuhi kriteria.".to_string())
 }
@@ -214,7 +247,28 @@ pub fn auth_login_inner(
     Ok(profile)
 }
 
+fn revoke_cloud_session_best_effort(state: &AppState) {
+    let Ok((cloud_enabled, cloud_url)) = load_cloud_mode(state) else {
+        return;
+    };
+    if !cloud_enabled || cloud_url.trim().is_empty() {
+        return;
+    }
+    let token = state
+        .cloud_session
+        .lock()
+        .ok()
+        .and_then(|guard| guard.token.clone());
+    let Some(tok) = token else {
+        return;
+    };
+    if let Ok(mut client) = InvoiceCloudClient::new(cloud_url, Some(tok)) {
+        let _ = client.logout();
+    }
+}
+
 pub fn auth_logout_inner(state: &AppState) -> Result<(), String> {
+    revoke_cloud_session_best_effort(state);
     {
         let mut current_user = state.current_user.lock().map_err(|e| e.to_string())?;
         *current_user = None;
@@ -640,6 +694,9 @@ fn run_print_with_margins(
     margin_pts: f64,
     landscape: bool,
 ) -> Result<(), String> {
+    let Some(print_guard) = PrintInFlightGuard::try_acquire() else {
+        return Ok(());
+    };
     if let Some(t) = &title {
         let _ = window.set_title(t);
     }
@@ -647,90 +704,122 @@ fn run_print_with_margins(
     {
         return window
             .with_webview(move |platform_webview| {
+                let _guard = print_guard;
                 use objc2::msg_send;
-                use objc2::rc::Retained;
+                use objc2::rc::{autoreleasepool, Retained};
                 use objc2::runtime::{AnyClass, AnyObject, Sel};
                 use std::ffi::{c_void, CStr};
 
-                let webview = platform_webview.inner() as *mut AnyObject;
-                let ns_window = platform_webview.ns_window() as *mut AnyObject;
-                if webview.is_null() || ns_window.is_null() {
-                    return;
-                }
+                autoreleasepool(|_| {
+                    let _ = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+                        let webview = platform_webview.inner() as *mut AnyObject;
+                        let ns_window = platform_webview.ns_window() as *mut AnyObject;
+                        if webview.is_null() || ns_window.is_null() {
+                            return;
+                        }
 
-                let Ok(cls_name) = CStr::from_bytes_with_nul(b"NSPrintInfo\0") else {
-                    return;
-                };
-                let Some(print_info_cls) = AnyClass::get(cls_name) else {
-                    return;
-                };
+                        let Ok(cls_name) = CStr::from_bytes_with_nul(b"NSPrintInfo\0") else {
+                            return;
+                        };
+                        let Some(print_info_cls) = AnyClass::get(cls_name) else {
+                            return;
+                        };
+                        let Some(print_op_cls) = CStr::from_bytes_with_nul(b"NSPrintOperation\0")
+                            .ok()
+                            .and_then(|c| AnyClass::get(c))
+                        else {
+                            return;
+                        };
 
-                // SAFETY: `with_webview` runs this closure on AppKit's main thread.
-                // Guarding `attachedSheet`, copying `sharedPrintInfo`, initializing the
-                // `WKPrintingView` frame, and keeping `canSpawnSeparateThread = true`
-                // prevents WKWebView print deadlocks and `NSPrintOperationExistsException`.
-                unsafe {
-                    let attached: Option<&AnyObject> = msg_send![ns_window, attachedSheet];
-                    if attached.is_some() {
-                        return;
-                    }
+                        // SAFETY: `with_webview` runs this closure on AppKit's main thread inside an
+                        // autoreleasepool and Obj-C exception boundary. Checking selector availability
+                        // and active NSPrintOperation / attachedSheet prevents WKWebView print deadlocks
+                        // and `NSPrintOperationExistsException`.
+                        unsafe {
+                            let responds: bool = msg_send![
+                                webview,
+                                respondsToSelector: objc2::sel!(printOperationWithPrintInfo:)
+                            ];
+                            if !responds {
+                                return;
+                            }
 
-                    let shared_info: Option<&AnyObject> = msg_send![print_info_cls, sharedPrintInfo];
-                    let Some(shared) = shared_info else {
-                        return;
-                    };
-                    let copied_ptr: *mut AnyObject = msg_send![shared, copy];
-                    let Some(print_info) = Retained::from_raw(copied_ptr) else {
-                        return;
-                    };
+                            let attached: Option<&AnyObject> = msg_send![ns_window, attachedSheet];
+                            if attached.is_some() {
+                                return;
+                            }
 
-                    // 1 = NSPaperOrientationLandscape, 0 = NSPaperOrientationPortrait
-                    let orientation: isize = if landscape { 1 } else { 0 };
-                    let _: () = msg_send![&*print_info, setOrientation: orientation];
-                    let _: () = msg_send![&*print_info, setLeftMargin: margin_pts];
-                    let _: () = msg_send![&*print_info, setRightMargin: margin_pts];
-                    let _: () = msg_send![&*print_info, setTopMargin: margin_pts];
-                    let _: () = msg_send![&*print_info, setBottomMargin: margin_pts];
-                    // 1 = NSPrintingPaginationModeFit so full document width stays on 1 page
-                    let _: () = msg_send![&*print_info, setHorizontalPagination: 1usize];
-                    let _: () = msg_send![&*print_info, setVerticallyCentered: false];
+                            let active_op: Option<&AnyObject> =
+                                msg_send![print_op_cls, currentOperation];
+                            if active_op.is_some() {
+                                return;
+                            }
 
-                    let op: Option<&AnyObject> =
-                        msg_send![webview, printOperationWithPrintInfo: &*print_info];
-                    let Some(print_op) = op else {
-                        return;
-                    };
+                            let shared_info: Option<&AnyObject> =
+                                msg_send![print_info_cls, sharedPrintInfo];
+                            let Some(shared) = shared_info else {
+                                return;
+                            };
+                            let copied_ptr: *mut AnyObject = msg_send![shared, copy];
+                            let Some(print_info) = Retained::from_raw(copied_ptr) else {
+                                return;
+                            };
 
-                    let bounds: CgRect = msg_send![webview, bounds];
-                    let op_view: Option<&AnyObject> = msg_send![print_op, view];
-                    if let Some(view) = op_view {
-                        let _: () = msg_send![view, setFrame: bounds];
-                    }
-                    let _: () = msg_send![print_op, setCanSpawnSeparateThread: true];
+                            // 1 = NSPaperOrientationLandscape, 0 = NSPaperOrientationPortrait
+                            let orientation: isize = if landscape { 1 } else { 0 };
+                            let _: () = msg_send![&*print_info, setOrientation: orientation];
+                            let _: () = msg_send![&*print_info, setLeftMargin: margin_pts];
+                            let _: () = msg_send![&*print_info, setRightMargin: margin_pts];
+                            let _: () = msg_send![&*print_info, setTopMargin: margin_pts];
+                            let _: () = msg_send![&*print_info, setBottomMargin: margin_pts];
+                            // 1 = NSPrintingPaginationModeFit so full document width stays on 1 page
+                            let _: () = msg_send![&*print_info, setHorizontalPagination: 1usize];
+                            let _: () = msg_send![&*print_info, setVerticallyCentered: false];
 
-                    let nil_delegate: *mut AnyObject = std::ptr::null_mut();
-                    let nil_sel: Option<Sel> = None;
-                    let nil_ctx: *mut c_void = std::ptr::null_mut();
-                    let _: () = msg_send![
-                        print_op,
-                        runOperationModalForWindow: ns_window,
-                        delegate: nil_delegate,
-                        didRunSelector: nil_sel,
-                        contextInfo: nil_ctx
-                    ];
-                }
+                            let op: Option<&AnyObject> =
+                                msg_send![webview, printOperationWithPrintInfo: &*print_info];
+                            let Some(print_op) = op else {
+                                return;
+                            };
+
+                            let bounds: CgRect = msg_send![webview, bounds];
+                            let op_view: Option<&AnyObject> = msg_send![print_op, view];
+                            if let Some(view) = op_view {
+                                let _: () = msg_send![view, setFrame: bounds];
+                            }
+                            let _: () = msg_send![print_op, setCanSpawnSeparateThread: true];
+
+                            let nil_delegate: *mut AnyObject = std::ptr::null_mut();
+                            let nil_sel: Option<Sel> = None;
+                            let nil_ctx: *mut c_void = std::ptr::null_mut();
+                            let _: () = msg_send![
+                                print_op,
+                                runOperationModalForWindow: ns_window,
+                                delegate: nil_delegate,
+                                didRunSelector: nil_sel,
+                                contextInfo: nil_ctx
+                            ];
+                        }
+                    }));
+                });
             })
             .map_err(|e| e.to_string());
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _guard = print_guard;
         let _ = (margin_pts, landscape);
         window.print().map_err(|e| e.to_string())
     }
 }
 
 #[tauri::command]
-pub fn print_report(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
+pub fn print_report(
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+) -> Result<(), String> {
+    require_authenticated(&state)?;
     run_print_with_margins(window, title, 0.0f64, true)
 }
 
@@ -838,7 +927,12 @@ pub fn export_tourism_report_pdf(
 }
 
 #[tauri::command]
-pub fn print_certificate(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
+pub fn print_certificate(
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+) -> Result<(), String> {
+    require_authenticated(&state)?;
     run_print_with_margins(window, title, 0.0f64, true)
 }
 
@@ -984,8 +1078,12 @@ pub fn restore_database_from_path_inner(
         *conn = new_conn;
     }
 
-    // Clear both local user session and cloud session because users/settings tables were replaced
-    auth_logout_inner(state)?;
+    // Clear both local user session and cloud session without contacting the restored DB's URL
+    {
+        let mut current_user = state.current_user.lock().map_err(|e| e.to_string())?;
+        *current_user = None;
+    }
+    clear_cloud_session(state);
 
     Ok("Database berhasil dipulihkan dari cadangan!".to_string())
 }
@@ -1931,6 +2029,7 @@ pub fn invoice_cloud_login_inner(
 
 pub fn invoice_cloud_logout_inner(state: &AppState) -> Result<InvoiceCloudStatus, String> {
     require_authenticated_state(state)?;
+    revoke_cloud_session_best_effort(state);
     clear_cloud_session(state);
     get_invoice_cloud_status_inner(state)
 }
@@ -2282,7 +2381,12 @@ pub fn export_invoice_pdf(
 }
 
 #[tauri::command]
-pub fn print_invoice(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
+pub fn print_invoice(
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+) -> Result<(), String> {
+    require_authenticated(&state)?;
     run_print_with_margins(window, title, 0.0f64, false)
 }
 

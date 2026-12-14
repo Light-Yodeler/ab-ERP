@@ -93,6 +93,11 @@ pub fn cloud_login_inner(
 }
 
 pub fn cloud_logout_inner(state: &AndroidAppState) -> Result<(), String> {
+    if let Ok(mut client) = state.client() {
+        if client.token().is_some() {
+            let _ = client.logout();
+        }
+    }
     state.save_session_token(None)?;
     Ok(())
 }

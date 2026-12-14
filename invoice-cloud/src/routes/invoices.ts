@@ -421,10 +421,11 @@ invoiceRoutes.get("/", async (c) => {
   }
 
   if (rawSearch) {
-    params.push(`%${rawSearch}%`);
+    const escapedSearch = rawSearch.replace(/[\\%_]/g, "\\$&");
+    params.push(`%${escapedSearch}%`);
     const idx = params.length;
     whereClauses.push(
-      `(invoice_no LIKE ?${idx} OR bill_to LIKE ?${idx} OR COALESCE(bill_to_contact, '') LIKE ?${idx} OR COALESCE(notes, '') LIKE ?${idx})`
+      `(invoice_no LIKE ?${idx} ESCAPE '\\' OR bill_to LIKE ?${idx} ESCAPE '\\' OR COALESCE(bill_to_contact, '') LIKE ?${idx} ESCAPE '\\' OR COALESCE(notes, '') LIKE ?${idx} ESCAPE '\\')`
     );
   }
 

@@ -840,6 +840,15 @@ describe("invoices numbering, calculation parity, and CRUD routes", () => {
     expect(searchNo.total_count).toBe(1);
     expect(searchNo.items[0].id).toBe(i1.id);
 
+    // Search escapes SQLite LIKE wildcards (% and _)
+    const searchWildcardRes = await SELF.fetch(
+      "https://example.com/api/invoices?search=%25",
+      { headers: { Authorization: `Bearer ${adminToken}` } }
+    );
+    expect(searchWildcardRes.status).toBe(200);
+    const searchWildcard = (await searchWildcardRes.json()) as PaginatedInvoices;
+    expect(searchWildcard.total_count).toBe(0);
+
     // Filter by invoiceType, status, year
     const filteredRes = await SELF.fetch(
       "https://example.com/api/invoices?invoiceType=restaurant&status=paid&year=2026",

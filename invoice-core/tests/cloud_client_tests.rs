@@ -372,3 +372,49 @@ fn test_client_refuses_http_redirects() {
 
     handle.join().expect("server finished");
 }
+
+#[test]
+fn test_logout_revokes_token_and_clears_memory() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    let server_url = format!("http://{}", addr);
+
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).expect("read req line");
+        let mut auth_header = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read header");
+            if line.to_ascii_lowercase().starts_with("authorization:") {
+                auth_header = line.trim().to_string();
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+        }
+        assert!(request_line.starts_with("POST /api/auth/logout "));
+        assert_eq!(
+            auth_header.to_ascii_lowercase(),
+            "authorization: bearer live-token-123"
+        );
+
+        let body = r#"{"ok":true}"#;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(reply.as_bytes()).expect("write");
+        stream.flush().expect("flush");
+    });
+
+    let mut client = InvoiceCloudClient::new(server_url, Some("live-token-123".to_string()))
+        .expect("init client");
+    client.logout().expect("logout should succeed");
+    assert!(client.token().is_none(), "client token must be cleared on logout");
+
+    handle.join().expect("server finished");
+}

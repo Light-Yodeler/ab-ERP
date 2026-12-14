@@ -1561,5 +1561,34 @@ fn test_certificate_number_lock_and_division_duration_policy() {
     assert!(mnt.competencies.ends_with("Pool & garden upkeep"));
     assert_eq!(fo.competencies, custom_fo_comp);
 
+    // 5. Unsafe non-raster data URIs must be neutralized in render_certificate_svg
+    let mut bad_render = CertificateRenderData::from_preview_input(
+        &CertificatePreviewInput {
+            certificate_no: Some("999/ABR-FO/XI/2026".to_string()),
+            recipient_name: Some("Test URI".to_string()),
+            duration_text: Some("six-month".to_string()),
+            program_name: None,
+            start_date: Some("2026-06-01".to_string()),
+            end_date: Some("2026-11-21".to_string()),
+            issued_date: Some("2026-11-21".to_string()),
+            issued_city: Some("Kuta".to_string()),
+            body_template: None,
+            department: Some("Front Office".to_string()),
+            achievement_text: None,
+            signer_name: None,
+            signer_title: None,
+            paper_size: Some("F4".to_string()),
+            status: None,
+        },
+        &dir,
+        &HashMap::new(),
+    );
+    bad_render.logo_data_uri = "data:image/svg+xml;base64,PHN2Zz4=".to_string();
+    bad_render.signature_data_uri = Some("javascript:alert(1)".to_string());
+    bad_render.show_signature = true;
+    let rendered = certificate::render_certificate_svg(&bad_render);
+    assert!(!rendered.contains("image/svg+xml"));
+    assert!(!rendered.contains("javascript:"));
+
     let _ = fs::remove_dir_all(&dir);
 }
