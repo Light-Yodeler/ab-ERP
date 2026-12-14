@@ -935,4 +935,55 @@ describe("invoices numbering, calculation parity, and CRUD routes", () => {
     ]);
     expect([del1.status, del2.status].sort((a, b) => a - b)).toEqual([200, 404]);
   });
+
+  it("rejects numeric overflow or out-of-range monetary totals without persisting Infinity", async () => {
+    const staffToken = await loginAs("staff", "1234");
+
+    const overflowRes = await SELF.fetch("https://example.com/api/invoices", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${staffToken}`,
+      },
+      body: JSON.stringify(
+        makeRoomInput({
+          items: [
+            {
+              description: "Overflow Suite",
+              qty: 1e200,
+              duration: 1e200,
+              unit_price: 1e200,
+            },
+          ],
+        })
+      ),
+    });
+    expect(overflowRes.status).toBe(400);
+
+    const overCapRes = await SELF.fetch("https://example.com/api/invoices", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${staffToken}`,
+      },
+      body: JSON.stringify(
+        makeRoomInput({
+          items: [
+            {
+              description: "Excess Price",
+              qty: 1,
+              duration: 1,
+              unit_price: 1e16,
+            },
+          ],
+        })
+      ),
+    });
+    expect(overCapRes.status).toBe(400);
+
+    const countRow = await env.DB.prepare("SELECT COUNT(*) AS cnt FROM invoices").first<{
+      cnt: number;
+    }>();
+    expect(countRow?.cnt).toBe(0);
+  });
 });

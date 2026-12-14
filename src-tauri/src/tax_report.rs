@@ -191,6 +191,12 @@ pub fn generate_tax_recap(
     let mut day_revenue_map: HashMap<String, f64> = HashMap::new();
     for r in rows {
         let (d, amt) = r.map_err(|e| e.to_string())?;
+        if !amt.is_finite() {
+            return Err(format!(
+                "Data nominal transaksi non-finit terdeteksi pada tanggal {}.",
+                d
+            ));
+        }
         day_revenue_map.insert(d, amt);
     }
 
@@ -298,6 +304,9 @@ pub fn generate_tax_recap(
     let total_revenue = cumulative_revenue;
     let tax_due = (total_revenue * tax_rate).round();
     let net_revenue = total_revenue - tax_due;
+    if !total_revenue.is_finite() || !tax_due.is_finite() || !net_revenue.is_finite() {
+        return Err("Kalkulasi total pendapatan melebihi batas numerik finit.".to_string());
+    }
     let avg_per_day = if total_days > 0 {
         total_revenue / (total_days as f64)
     } else {

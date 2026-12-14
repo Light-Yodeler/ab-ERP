@@ -803,3 +803,187 @@ fn test_local_auth_uniform_error_and_rate_limit_lockout() {
 
     let _ = fs::remove_file(&temp_db);
 }
+
+#[test]
+fn test_restore_database_rejects_triggers_views_unknown_tables_and_bad_cloud_url() {
+    let temp_dir = std::env::temp_dir().join("test_anda_erp_restore_validation");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let active_db = temp_dir.join("active.sqlite");
+    let active_conn = init_db(&active_db).expect("init active db");
+    add_transaction(&active_conn, "Bungalows", "2026-10-01", 250_000.0, Some("Original"), None)
+        .unwrap();
+    drop(active_conn);
+
+    // 1. Trigger in backup must be rejected
+    let trig_bak = temp_dir.join("trigger.sqlite");
+    {
+        let c = rusqlite::Connection::open(&trig_bak).unwrap();
+        c.execute_batch(
+            "CREATE TABLE transactions (id INTEGER PRIMARY KEY, unit TEXT NOT NULL, date TEXT NOT NULL, amount REAL NOT NULL);
+             CREATE TRIGGER bad_trig AFTER INSERT ON transactions BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+    }
+    let trig_err = restore_database(&active_db, &trig_bak).expect_err("trigger must be rejected");
+    assert!(trig_err.contains("TRIGGER"));
+
+    // 2. View in backup must be rejected
+    let view_bak = temp_dir.join("view.sqlite");
+    {
+        let c = rusqlite::Connection::open(&view_bak).unwrap();
+        c.execute_batch(
+            "CREATE TABLE transactions (id INTEGER PRIMARY KEY, unit TEXT NOT NULL, date TEXT NOT NULL, amount REAL NOT NULL);
+             CREATE VIEW bad_view AS SELECT * FROM transactions;",
+        )
+        .unwrap();
+    }
+    let view_err = restore_database(&active_db, &view_bak).expect_err("view must be rejected");
+    assert!(view_err.contains("VIEW"));
+
+    // 3. Unknown table in backup must be rejected
+    let unk_bak = temp_dir.join("unknown_table.sqlite");
+    {
+        let c = rusqlite::Connection::open(&unk_bak).unwrap();
+        c.execute_batch(
+            "CREATE TABLE transactions (id INTEGER PRIMARY KEY, unit TEXT NOT NULL, date TEXT NOT NULL, amount REAL NOT NULL);
+             CREATE TABLE malicious_ext (id INTEGER PRIMARY KEY, payload TEXT);",
+        )
+        .unwrap();
+    }
+    let unk_err = restore_database(&active_db, &unk_bak).expect_err("unknown table must be rejected");
+    assert!(unk_err.contains("malicious_ext"));
+
+    // 4. Non-HTTPS invCloudUrl in backup settings must be rejected
+    let url_bak = temp_dir.join("bad_url.sqlite");
+    {
+        let c = rusqlite::Connection::open(&url_bak).unwrap();
+        c.execute_batch(
+            "CREATE TABLE transactions (id INTEGER PRIMARY KEY, unit TEXT NOT NULL, date TEXT NOT NULL, amount REAL NOT NULL);
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO settings (key, value) VALUES ('invCloudUrl', 'http://evil.example.com');",
+        )
+        .unwrap();
+    }
+    let url_err = restore_database(&active_db, &url_bak).expect_err("http non-loopback url must fail");
+    assert!(url_err.contains("invCloudUrl"));
+
+    // Active DB remained untouched
+    let reopened = init_db(&active_db).unwrap();
+    let paged = get_paginated_transactions(&reopened, Some("Bungalows"), Some("2026-10"), None, 1, 10)
+        .unwrap();
+    assert_eq!(paged.total_count, 1);
+    assert_eq!(paged.total_amount, 250_000.0);
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_excel_bounds_and_non_finite_amount_rejection() {
+    use excel_subset_lib::excel::{analyze_excel_file, validate_excel_file_bounds};
+    use excel_subset_lib::excel_importer::{import_excel, preview_excel_import, ImportOptions};
+    use std::io::Write;
+
+    let temp_dir = std::env::temp_dir().join("test_anda_erp_excel_bounds");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    // 1. Minimal ZIP with Central Directory declaring 200 MiB uncompressed size -> rejected pre-open
+    let bomb_path = temp_dir.join("bomb.xlsx");
+    {
+        let mut buf: Vec<u8> = Vec::new();
+        // Local file header (30 bytes + 1 byte name "a")
+        buf.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&8u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&100u32.to_le_bytes());
+        buf.extend_from_slice(&(200u32 * 1024 * 1024).to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.push(b'a');
+        let cd_offset = buf.len() as u32;
+
+        // Central Directory header (46 bytes + 1 byte name "a")
+        buf.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&8u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&100u32.to_le_bytes());
+        buf.extend_from_slice(&(200u32 * 1024 * 1024).to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.push(b'a');
+        let cd_size = (buf.len() as u32) - cd_offset;
+
+        // EOCD (22 bytes)
+        buf.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let mut f = fs::File::create(&bomb_path).unwrap();
+        f.write_all(&buf).unwrap();
+    }
+    let db_path = temp_dir.join("test_excel.sqlite");
+    let mut conn = init_db(&db_path).unwrap();
+
+    assert!(validate_excel_file_bounds(&bomb_path)
+        .unwrap_err()
+        .contains("melebihi batas aman"));
+    assert!(analyze_excel_file(&bomb_path).is_err());
+    assert!(preview_excel_import(&conn, bomb_path.to_str().unwrap(), Some("Bungalows".into())).is_err());
+
+    // 2. Workbook with "1e309", "inf", "NaN" must never store Infinity/NaN into transactions
+    let xlsx_path = temp_dir.join("non_finite_amounts.xlsx");
+    let mut book = umya_spreadsheet::new_file();
+    let sheet = book.get_sheet_mut(&0).unwrap();
+    sheet.get_cell_mut("A1").set_value("Tanggal");
+    sheet.get_cell_mut("B1").set_value("Total");
+    sheet.get_cell_mut("A2").set_value("2026-10-01");
+    sheet.get_cell_mut("B2").set_value("1e309");
+    sheet.get_cell_mut("A3").set_value("2026-10-02");
+    sheet.get_cell_mut("B3").set_value("inf");
+    sheet.get_cell_mut("A4").set_value("2026-10-03");
+    sheet.get_cell_mut("B4").set_value("NaN");
+    sheet.get_cell_mut("A5").set_value("2026-10-04");
+    sheet.get_cell_mut("B5").set_value("500000");
+    umya_spreadsheet::writer::xlsx::write(&book, &xlsx_path).unwrap();
+
+    let archive_dir = temp_dir.join("archive");
+    let res = import_excel(
+        &mut conn,
+        xlsx_path.to_str().unwrap(),
+        &archive_dir,
+        ImportOptions {
+            target_unit: Some("Bungalows".to_string()),
+            mode: "skip_duplicates".to_string(),
+        },
+    )
+    .expect("valid finite row must succeed while non-finite rows are ignored");
+    assert_eq!(res.imported_records, 1);
+    assert_eq!(res.total_amount, 500_000.0);
+
+    let recap = generate_tax_recap(&conn, "Bungalows", "2026-10").unwrap();
+    assert!(recap.total_revenue.is_finite());
+    assert_eq!(recap.total_revenue, 500_000.0);
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

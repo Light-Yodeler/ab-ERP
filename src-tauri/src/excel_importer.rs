@@ -99,6 +99,15 @@ fn parse_revenue_range(range: &calamine::Range<Data>) -> Result<SheetParseResult
     if rows_count == 0 || cols_count == 0 {
         return Err("Lembar kerja Excel kosong.".to_string());
     }
+    if rows_count > crate::excel::MAX_EXCEL_ROWS || cols_count > crate::excel::MAX_EXCEL_COLS {
+        return Err(format!(
+            "Dimensi lembar kerja Excel ({}x{}) melebihi batas aman ({} baris x {} kolom).",
+            rows_count,
+            cols_count,
+            crate::excel::MAX_EXCEL_ROWS,
+            crate::excel::MAX_EXCEL_COLS
+        ));
+    }
 
     let scan_limit = rows_count.min(25);
     let mut header_row_idx: Option<usize> = None;
@@ -346,7 +355,7 @@ fn parse_revenue_range(range: &calamine::Range<Data>) -> Result<SheetParseResult
         if is_reservation_sheet {
             let amount_cell = payment_col_idx.and_then(|c| range.get((r, c)));
             let amt = amount_cell.and_then(parse_cell_amount).unwrap_or(0.0);
-            if amt <= 0.0 {
+            if !amt.is_finite() || amt <= 0.0 {
                 continue;
             }
 
@@ -414,10 +423,12 @@ fn parse_revenue_range(range: &calamine::Range<Data>) -> Result<SheetParseResult
             let rate = rate_col_idx
                 .and_then(|c| range.get((r, c)))
                 .and_then(parse_cell_amount)
+                .filter(|v| v.is_finite())
                 .or_else(|| {
                     if let Some(n) = total_nights {
                         if n > 0 && total_rooms > 0 {
-                            Some(amt / (n as f64 * total_rooms as f64))
+                            let computed = amt / (n as f64 * total_rooms as f64);
+                            computed.is_finite().then_some(computed)
                         } else {
                             None
                         }
@@ -463,7 +474,7 @@ fn parse_revenue_range(range: &calamine::Range<Data>) -> Result<SheetParseResult
 
             if let Some(ac) = amount_cell {
                 if let Some(amt) = parse_cell_amount(ac) {
-                    if amt >= 0.0 {
+                    if amt.is_finite() && amt >= 0.0 {
                         let d_str = parsed_d.format("%Y-%m-%d").to_string();
                         let m_str = format!("{:04}-{:02}", parsed_d.year(), parsed_d.month());
                         affected_months.insert(m_str);
@@ -739,11 +750,11 @@ fn parse_cell_date(cell: &Data) -> Option<NaiveDate> {
     }
 }
 
-/// Parses a cell into an f64 amount.
+/// Parses a cell into a finite f64 amount.
 fn parse_cell_amount(cell: &Data) -> Option<f64> {
     match cell {
         Data::Int(v) => Some(*v as f64),
-        Data::Float(v) => Some(*v),
+        Data::Float(v) => v.is_finite().then_some(*v),
         Data::String(s) => {
             let mut clean = s.trim().to_string();
             if clean.is_empty() {
@@ -800,7 +811,7 @@ fn parse_cell_amount(cell: &Data) -> Option<f64> {
                 if is_negative {
                     val = -val;
                 }
-                Some(val)
+                val.is_finite().then_some(val)
             } else {
                 None
             }
@@ -834,6 +845,7 @@ pub fn import_excel(
     }
 
     let file_hash = compute_file_hash(src_path)?;
+    crate::excel::validate_excel_file_bounds(src_path)?;
 
     let file_name = src_path
         .file_name()
@@ -1066,6 +1078,7 @@ pub fn preview_excel_import(
 
     let file_size_bytes = fs::metadata(src_path).map(|m| m.len()).unwrap_or(0);
     let file_hash = compute_file_hash(src_path)?;
+    crate::excel::validate_excel_file_bounds(src_path)?;
 
     let file_name = src_path
         .file_name()

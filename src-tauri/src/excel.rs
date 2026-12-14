@@ -2,10 +2,166 @@ use crate::optimizer::{RoomAnomaly, RoomConflict, TransactionItem};
 use calamine::{open_workbook_auto, Data, DataType, Reader};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
-use std::fs::OpenOptions;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use umya_spreadsheet::structs::{DataValidation, DataValidationValues, DataValidations};
 use umya_spreadsheet::Workbook;
+
+pub const MAX_EXCEL_FILE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_EXCEL_ROWS: usize = 50_000;
+pub const MAX_EXCEL_COLS: usize = 200;
+const MAX_ZIP_ENTRIES: usize = 2_000;
+const MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO: u64 = 200;
+
+fn read_le_u16(buf: &[u8], offset: usize) -> Result<u16, String> {
+    let slice = buf
+        .get(offset..offset + 2)
+        .ok_or_else(|| "Struktur arsip Excel (ZIP) terpotong.".to_string())?;
+    Ok(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_le_u32(buf: &[u8], offset: usize) -> Result<u32, String> {
+    let slice = buf
+        .get(offset..offset + 4)
+        .ok_or_else(|| "Struktur arsip Excel (ZIP) terpotong.".to_string())?;
+    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+/// Validates file size and inspects `.xlsx`/`.xlsm` ZIP Central Directory headers before decompression.
+pub fn validate_excel_file_bounds(path: &Path) -> Result<(), String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Gagal membaca metadata berkas Excel: {e}"))?;
+    if !meta.is_file() {
+        return Err("Path berkas Excel bukan file reguler yang valid.".to_string());
+    }
+    let file_len = meta.len();
+    if file_len == 0 {
+        return Err("Berkas Excel kosong (0 byte).".to_string());
+    }
+    if file_len > MAX_EXCEL_FILE_BYTES {
+        return Err(format!(
+            "Ukuran berkas Excel ({} byte) melebihi batas maksimum {} MB.",
+            file_len,
+            MAX_EXCEL_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let mut file = File::open(path).map_err(|e| format!("Gagal membuka berkas Excel: {e}"))?;
+    let mut magic = [0u8; 4];
+    if file.read(&mut magic).unwrap_or(0) < 4 {
+        return Err("Berkas Excel terlalu pendek atau korup.".to_string());
+    }
+
+    // Legacy binary `.xls` starts with OLE2 Compound File header; ZIP containers start with PK\x03\x04
+    if &magic != b"PK\x03\x04" {
+        return Ok(());
+    }
+
+    let tail_len = file_len.min(65_557) as usize;
+    let tail_start = file_len - (tail_len as u64);
+    file.seek(SeekFrom::Start(tail_start))
+        .map_err(|e| format!("Gagal membaca header ZIP Excel: {e}"))?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)
+        .map_err(|e| format!("Gagal membaca footer ZIP Excel: {e}"))?;
+
+    let eocd_sig = [0x50u8, 0x4b, 0x05, 0x06];
+    let eocd_pos = (0..=tail.len().saturating_sub(22))
+        .rev()
+        .find(|&pos| {
+            tail[pos..pos + 4] == eocd_sig
+                && read_le_u16(&tail, pos + 20)
+                    .map(|comment_len| pos + 22 + (comment_len as usize) == tail.len())
+                    .unwrap_or(false)
+        })
+        .ok_or_else(|| "Arsip ZIP Excel tidak memiliki End-Of-Central-Directory yang valid.".to_string())?;
+
+    let entries_disk = read_le_u16(&tail, eocd_pos + 8)?;
+    let total_entries = read_le_u16(&tail, eocd_pos + 10)?;
+    let cd_size = read_le_u32(&tail, eocd_pos + 12)?;
+    let cd_offset = read_le_u32(&tail, eocd_pos + 16)?;
+
+    if entries_disk == u16::MAX
+        || total_entries == u16::MAX
+        || cd_size == u32::MAX
+        || cd_offset == u32::MAX
+    {
+        return Err("Arsip ZIP64 berukuran sangat besar tidak didukung.".to_string());
+    }
+    if (total_entries as usize) > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "Jumlah entri ZIP Excel ({}) melebihi batas maksimum {}.",
+            total_entries, MAX_ZIP_ENTRIES
+        ));
+    }
+
+    let cd_end = (cd_offset as u64)
+        .checked_add(cd_size as u64)
+        .ok_or_else(|| "Offset Central Directory ZIP tidak valid.".to_string())?;
+    if cd_end > file_len || (cd_size as u64) > MAX_EXCEL_FILE_BYTES {
+        return Err("Ukuran Central Directory ZIP Excel tidak valid.".to_string());
+    }
+
+    file.seek(SeekFrom::Start(cd_offset as u64))
+        .map_err(|e| format!("Gagal membaca Central Directory ZIP: {e}"))?;
+    let mut cd_buf = vec![0u8; cd_size as usize];
+    file.read_exact(&mut cd_buf)
+        .map_err(|e| format!("Gagal membaca entri Central Directory ZIP: {e}"))?;
+
+    let mut pos = 0usize;
+    let mut total_uncompressed: u64 = 0;
+    for _ in 0..total_entries {
+        if read_le_u32(&cd_buf, pos)? != 0x0201_4b50 {
+            return Err("Header entri Central Directory ZIP tidak valid.".to_string());
+        }
+        let compressed_size = read_le_u32(&cd_buf, pos + 20)? as u64;
+        let uncompressed_size = read_le_u32(&cd_buf, pos + 24)? as u64;
+        let fname_len = read_le_u16(&cd_buf, pos + 28)? as usize;
+        let extra_len = read_le_u16(&cd_buf, pos + 30)? as usize;
+        let comment_len = read_le_u16(&cd_buf, pos + 32)? as usize;
+
+        if compressed_size == (u32::MAX as u64) || uncompressed_size == (u32::MAX as u64) {
+            return Err("Entri ZIP64 dalam berkas Excel tidak didukung.".to_string());
+        }
+        if uncompressed_size > MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES {
+            return Err(format!(
+                "Entri dekompresi berkas Excel ({} byte) melebihi batas aman {} MB.",
+                uncompressed_size,
+                MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES / (1024 * 1024)
+            ));
+        }
+        total_uncompressed = total_uncompressed
+            .checked_add(uncompressed_size)
+            .ok_or_else(|| "Akumulasi ukuran dekompresi berkas Excel melampaui batas.".to_string())?;
+        if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES {
+            return Err(format!(
+                "Total ukuran dekompresi berkas Excel melebihi batas aman {} MB.",
+                MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES / (1024 * 1024)
+            ));
+        }
+        if uncompressed_size > 4 * 1024 * 1024
+            && compressed_size > 0
+            && (uncompressed_size / compressed_size) > MAX_ZIP_COMPRESSION_RATIO
+        {
+            return Err(
+                "Rasio kompresi berkas Excel terlalu tinggi dan ditolak demi keamanan memori."
+                    .to_string(),
+            );
+        }
+
+        pos = pos
+            .checked_add(46)
+            .and_then(|v| v.checked_add(fname_len))
+            .and_then(|v| v.checked_add(extra_len))
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or_else(|| "Offset entri Central Directory ZIP melampaui buffer.".to_string())?;
+    }
+
+    Ok(())
+}
 
 pub const INDONESIAN_REGIONS: &[&str] = &[
     "Mataram",
@@ -348,6 +504,7 @@ fn is_13_col_header(col_a: &str, col_b: &str, col_l: &str) -> bool {
 
 pub fn analyze_excel_file<P: AsRef<Path>>(path: P) -> Result<ExcelAnalysis, String> {
     let p = path.as_ref();
+    validate_excel_file_bounds(p)?;
     let mut workbook = open_workbook_auto(p).map_err(|e| format!("Gagal membuka file Excel: {e}"))?;
     let sheet_names = workbook.sheet_names();
     if sheet_names.is_empty() {
@@ -361,6 +518,12 @@ pub fn analyze_excel_file<P: AsRef<Path>>(path: P) -> Result<ExcelAnalysis, Stri
     let (max_r, max_c) = range.get_size();
     if max_r == 0 || max_c == 0 {
         return Err("Lembar kerja kosong.".to_string());
+    }
+    if max_r > MAX_EXCEL_ROWS || max_c > MAX_EXCEL_COLS {
+        return Err(format!(
+            "Dimensi lembar kerja ({}x{}) melebihi batas aman ({} baris x {} kolom).",
+            max_r, max_c, MAX_EXCEL_ROWS, MAX_EXCEL_COLS
+        ));
     }
 
     // Header inspection on row 0 (Excel Row 1) to determine template format
@@ -404,7 +567,7 @@ pub fn analyze_excel_file<P: AsRef<Path>>(path: P) -> Result<ExcelAnalysis, Stri
 
         if a_str.contains("jumlah dibagi") || a_str.contains("target") {
             if let Some(b) = cell_amt {
-                if let Some(val) = b.as_f64() {
+                if let Some(val) = b.as_f64().filter(|v| v.is_finite()) {
                     target_detected = Some(val);
                     target_formula = Some("Jumlah dibagi 2".to_string());
                 }
@@ -415,7 +578,7 @@ pub fn analyze_excel_file<P: AsRef<Path>>(path: P) -> Result<ExcelAnalysis, Stri
 
         if a_str == "jumlah" || a_str == "total" || a_str.contains("subtotal") {
             if let Some(b) = cell_amt {
-                if let Some(val) = b.as_f64() {
+                if let Some(val) = b.as_f64().filter(|v| v.is_finite()) {
                     total_from_sum_cell = Some(val);
                 }
             }
@@ -426,7 +589,7 @@ pub fn analyze_excel_file<P: AsRef<Path>>(path: P) -> Result<ExcelAnalysis, Stri
         // Row 79 footer pattern: previous row was TOTAL and this row Col A is empty, but Col amount has numeric value
         if prev_row_was_total && a_str.is_empty() {
             if let Some(b) = cell_amt {
-                if let Some(val) = b.as_f64() {
+                if let Some(val) = b.as_f64().filter(|v| v.is_finite()) {
                     if let Some(tot) = total_from_sum_cell {
                         if (val - tot / 2.0).abs() < 1.0 {
                             target_detected = Some(val);
@@ -442,7 +605,7 @@ pub fn analyze_excel_file<P: AsRef<Path>>(path: P) -> Result<ExcelAnalysis, Stri
         }
         prev_row_was_total = false;
 
-        let row_amount: Option<f64> = cell_amt.and_then(|b| b.as_f64());
+        let row_amount: Option<f64> = cell_amt.and_then(|b| b.as_f64()).filter(|v| v.is_finite());
 
         if let Some(amount) = row_amount {
             if amount != 0.0 {
@@ -609,6 +772,7 @@ pub fn export_solution_to_excel<P: AsRef<Path>, Q: AsRef<Path>>(
     }
 
     check_file_writable(dest)?;
+    validate_excel_file_bounds(src)?;
 
     let mut book = umya_spreadsheet::reader::xlsx::read(src)
         .map_err(|e| format!("Gagal memuat workbook dengan umya-spreadsheet: {e}"))?;

@@ -798,4 +798,64 @@ describe("POST /api/migration/import", () => {
     ).first<{ cnt: number }>();
     expect(catCount?.cnt).toBe(2);
   });
+
+  it("skips oversized or malformed hold payloads and rejects migration arrays exceeding section caps (413)", async () => {
+    const adminToken = await loginToken("admin", "123456");
+
+    const badHoldRes = await SELF.fetch("https://example.com/api/migration/import", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        holds: [
+          {
+            invoice_type: "room",
+            bill_to: "Invalid JSON Hold",
+            total_amount: 100_000,
+            payload_json: "{not-json",
+          },
+          {
+            invoice_type: "room",
+            bill_to: "Oversized Hold",
+            total_amount: 100_000,
+            payload_json: JSON.stringify({ pad: "x".repeat(70_000) }),
+          },
+          {
+            invoice_type: "room",
+            bill_to: "Valid Hold",
+            total_amount: 250_000,
+            payload_json: JSON.stringify({ bill_to: "Valid Hold", items: [] }),
+          },
+        ],
+      }),
+    });
+    expect(badHoldRes.status).toBe(200);
+    const report = (await badHoldRes.json()) as MigrationReport;
+    expect(report.inserted.holds).toBe(1);
+    expect(report.skipped.holds).toBe(2);
+    expect(report.warnings.length).toBe(2);
+
+    const tooManyHolds = Array.from({ length: 201 }, (_, i) => ({
+      invoice_type: "room",
+      bill_to: `Overflow ${i}`,
+      total_amount: 10_000,
+      payload_json: "{}",
+    }));
+    const capRes = await SELF.fetch("https://example.com/api/migration/import", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ holds: tooManyHolds }),
+    });
+    expect(capRes.status).toBe(413);
+
+    const holdCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM invoice_holds"
+    ).first<{ cnt: number }>();
+    expect(holdCount?.cnt).toBe(1);
+  });
 });

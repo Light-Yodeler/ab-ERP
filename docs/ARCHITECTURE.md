@@ -147,10 +147,10 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | :--- | :--- | :--- | :--- |
 | **Kesehatan** | `GET /api/health` | Publik | Memeriksa koneksi `DB` D1 dan mengembalikan versi layanan `anda-invoice-cloud` |
 | **Autentikasi & Akun** | `POST /api/auth/login`, `GET /api/auth/me`, `PUT /api/auth/change-pin`, `GET/POST /api/auth/users`, `DELETE /api/auth/users/:id` | Token Bearer HMAC-SHA256 (`users` CRUD khusus `admin`; auto-seed butuh `ALLOW_DEFAULT_SEED="true"`) | Login PBKDF2-HMAC-SHA512, validasi `token_version`, ganti PIN, dan kelola akun Cloud |
-| **Invoice** | `GET/POST /api/invoices`, `GET /api/invoices/years`, `GET /api/invoices/next-no`, `GET/PUT/DELETE /api/invoices/:id`, `PATCH /api/invoices/:id/status` | Bearer (`PATCH status` & `DELETE` khusus `admin`) | CRUD invoice Kamar/Resto, filter/paginasi, dan penomoran atomik `invoice_sequences` |
+| **Invoice** | `GET/POST /api/invoices`, `GET /api/invoices/years`, `GET /api/invoices/next-no`, `GET/PUT/DELETE /api/invoices/:id`, `PATCH /api/invoices/:id/status` | Bearer (`PATCH status` & `DELETE` khusus `admin`) | CRUD invoice Kamar/Resto, batas nominal finit `<= 1e15`, filter/paginasi, dan penomoran atomik `invoice_sequences` |
 | **Hold, Katalog & Bank** | `GET/POST/PUT/DELETE /api/holds`, `GET/POST/DELETE /api/catalog`, `GET/POST/DELETE /api/banks` | Bearer (`POST`/`DELETE /api/banks` khusus `admin`) | Antrean Hold, katalog item Kamar/Resto, dan daftar rekening bank |
 | **Pengaturan & Aset** | `GET/PUT /api/settings`, `PUT/DELETE /api/settings/assets/:kind` | Bearer (`PUT`/`DELETE` khusus `admin`) | Profil usaha & default invoice Cloud, serta aset base64 PNG/JPEG <= 512.000 byte di `invoice_assets` |
-| **Migrasi** | `POST /api/migration/import` | Bearer + `admin` | Impor batch idempoten dari desktop Anda ERP ke 9 tabel D1 |
+| **Migrasi** | `POST /api/migration/import` | Bearer + `admin` | Impor batch idempoten dari desktop ke 9 tabel D1 (batas body 10 MB, batas entri per seksi, validasi `payload_json` hold <= 65.536 byte) |
 
 ---
 
@@ -508,9 +508,9 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 3. Tekan tombol **Cadangkan Database Sekarang**.
 4. Pilih lokasi direktori tujuan pada komputer atau media penyimpanan eksternal. File `.sqlite` hasil cadangan berisi seluruh transaksi, unit, pengguna, dan pengaturan dalam kondisi konsisten.
 
-### Pemulihan Data
+### Pemulihan Data & Batas Input Lokal
 1. Buka menu Pengaturan -> Basis Data & Arsip.
 2. Tekan tombol **Pulihkan Database**.
-3. Pilih berkas salinan `.sqlite` yang valid.
-4. Sistem otomatis membuat salinan darurat berkas aktif dengan akhiran `.pre_restore.bak` sebelum menimpa data lama.
-5. Setelah selesai, seluruh tampilan layar otomatis dimuat ulang.
+3. Pilih berkas salinan `.sqlite` yang valid. Backend memvalidasi file cadangan dalam mode *read-only* (`PRAGMA quick_check`, menolak `TRIGGER`/`VIEW` maupun tabel di luar skema 17 tabel resmi, serta memvalidasi `invCloudUrl`/`invCloudEnabled`).
+4. Sistem otomatis membuat salinan darurat berkas aktif dengan akhiran `.pre_restore.bak` sebelum menimpa data lama, kemudian mengosongkan sesi lokal & Cloud sehingga pengguna wajib masuk kembali.
+5. Pembacaan `.xlsx`/`.xlsm`/`.xls` pada importer dan optimizer menerapkan inspeksi header ZIP pra-dekompresi (batas file 25 MB, entri 64 MB, total dekompresi 128 MB, rasio kompresi 200x, maks 50.000 baris x 200 kolom) serta menolak nilai numerik non-finit (`Infinity`/`NaN`).

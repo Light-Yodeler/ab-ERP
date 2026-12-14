@@ -1,9 +1,29 @@
 use crate::auth::seed_default_users;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+const ALLOWED_BACKUP_TABLES: &[&str] = &[
+    "units",
+    "transactions",
+    "settings",
+    "import_logs",
+    "users",
+    "login_attempts",
+    "room_reservations",
+    "training_certificates",
+    "departments",
+    "program_types",
+    "certificate_sequences",
+    "invoices",
+    "invoice_items",
+    "invoice_sequences",
+    "invoice_holds",
+    "invoice_catalog_items",
+    "invoice_bank_accounts",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransactionRow {
@@ -1423,29 +1443,125 @@ pub fn backup_database(conn: &Connection, target_path: &Path) -> Result<String, 
 }
 
 /// Restores the database from a backup file:
-/// 1. Verifies the backup is a valid SQLite DB containing 'transactions' table.
+/// 1. Opens read-only, runs quick_check, rejects TRIGGER/VIEW and unknown tables, and validates settings keys.
 /// 2. Creates a safety copy 'laporan_bapenda.sqlite.pre_restore.bak'.
 /// 3. Replaces active database file.
 pub fn restore_database(db_path: &Path, source_backup_path: &Path) -> Result<String, String> {
-    if !source_backup_path.exists() {
+    if !source_backup_path.is_file() {
         return Err("File cadangan tidak ditemukan.".to_string());
     }
 
-    // 1. Verify backup validity
+    // 1. Verify backup validity in read-only mode
     {
-        let test_conn = Connection::open(source_backup_path)
+        let test_conn = Connection::open_with_flags(
+            source_backup_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|_| "File bukan database SQLite yang valid.".to_string())?;
+
+        let integrity: String = test_conn
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
             .map_err(|_| "File bukan database SQLite yang valid.".to_string())?;
-        let count: Result<i64, _> = test_conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='transactions'",
-            [],
-            |r| r.get(0),
-        );
-        match count {
-            Ok(c) if c > 0 => {}
-            _ => {
-                return Err(
-                    "File cadangan tidak memiliki tabel 'transactions' yang sesuai.".to_string(),
+        if integrity != "ok" {
+            return Err(format!("Integritas database cadangan gagal: {}", integrity));
+        }
+
+        let mut stmt = test_conn
+            .prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
+            .map_err(|e| format!("Gagal membaca struktur cadangan: {}", e))?;
+        let objects = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| format!("Gagal membaca struktur cadangan: {}", e))?;
+
+        let mut has_transactions = false;
+        let mut has_settings = false;
+        for row_res in objects {
+            let (obj_type, obj_name) =
+                row_res.map_err(|e| format!("Gagal membaca objek cadangan: {}", e))?;
+            match obj_type.as_str() {
+                "trigger" | "view" => {
+                    return Err(
+                        "File cadangan ditolak: tidak boleh mengandung TRIGGER atau VIEW."
+                            .to_string(),
+                    );
+                }
+                "table" => {
+                    if !ALLOWED_BACKUP_TABLES.contains(&obj_name.as_str()) {
+                        return Err(format!(
+                            "File cadangan ditolak: tabel '{}' tidak dikenal.",
+                            obj_name
+                        ));
+                    }
+                    if obj_name == "transactions" {
+                        has_transactions = true;
+                    } else if obj_name == "settings" {
+                        has_settings = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !has_transactions {
+            return Err(
+                "File cadangan tidak memiliki tabel 'transactions' yang sesuai.".to_string(),
+            );
+        }
+
+        let mut col_stmt = test_conn
+            .prepare("PRAGMA table_info(transactions)")
+            .map_err(|e| format!("Gagal memeriksa kolom 'transactions': {}", e))?;
+        let tx_cols: HashSet<String> = col_stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("Gagal membaca kolom 'transactions': {}", e))?
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(|e| format!("Gagal membaca kolom 'transactions': {}", e))?;
+        for req_col in ["unit", "date", "amount"] {
+            if !tx_cols.contains(req_col) {
+                return Err(format!(
+                    "File cadangan ditolak: kolom wajib 'transactions.{}' tidak ditemukan.",
+                    req_col
+                ));
+            }
+        }
+
+        if has_settings {
+            let cloud_url_opt: Option<String> = test_conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'invCloudUrl'",
+                    [],
+                    |r| r.get(0),
                 )
+                .optional()
+                .map_err(|e| format!("Gagal membaca invCloudUrl dari cadangan: {}", e))?;
+            if let Some(raw_url) = cloud_url_opt {
+                let clean = raw_url.trim();
+                if !clean.is_empty() {
+                    invoice_core::cloud_client::InvoiceCloudClient::new(clean.to_string(), None)
+                        .map_err(|e| {
+                            format!(
+                                "File cadangan ditolak: invCloudUrl tidak valid ({}).",
+                                e
+                            )
+                        })?;
+                }
+            }
+
+            let cloud_enabled_opt: Option<String> = test_conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = 'invCloudEnabled'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Gagal membaca invCloudEnabled dari cadangan: {}", e))?;
+            if let Some(raw_enabled) = cloud_enabled_opt {
+                let norm = raw_enabled.trim().to_ascii_lowercase();
+                if !matches!(norm.as_str(), "" | "0" | "1" | "true" | "false") {
+                    return Err(
+                        "File cadangan ditolak: nilai invCloudEnabled tidak valid.".to_string(),
+                    );
+                }
             }
         }
     }
@@ -1460,8 +1576,11 @@ pub fn restore_database(db_path: &Path, source_backup_path: &Path) -> Result<Str
     }
 
     // 3. Overwrite current DB transactionally via SQLite Online Backup API (WAL-safe)
-    let src_conn = Connection::open(source_backup_path)
-        .map_err(|e| format!("Gagal membuka file cadangan: {}", e))?;
+    let src_conn = Connection::open_with_flags(
+        source_backup_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| format!("Gagal membuka file cadangan: {}", e))?;
     let mut dst_conn = open_connection(db_path)
         .map_err(|e| format!("Gagal membuka database tujuan pemulihan: {}", e))?;
     let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)

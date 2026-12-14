@@ -16,6 +16,17 @@ export const DEFAULT_SIGNER_TITLE = "Manager";
 export const DEFAULT_ISSUED_CITY = "Kuta";
 export const DEFAULT_SIGNATURE_MODE = "digital";
 export const MAX_INVOICE_ITEMS = 25;
+export const MAX_SAFE_MONEY = 1_000_000_000_000_000;
+
+function assertFiniteMoney(value: number, label: string): number {
+  if (!Number.isFinite(value) || value < 0 || value > MAX_SAFE_MONEY) {
+    throw new AppError(
+      400,
+      `${label} tidak valid atau melebihi batas nominal maksimum.`
+    );
+  }
+  return value;
+}
 
 export type SignatureMode = "digital" | "wet" | "none";
 export type DiscountType = "none" | "percent" | "amount";
@@ -267,6 +278,7 @@ export function computeInvoiceTotals(rawInput: unknown): ComputedInvoice {
         `Harga item baris #${rowNo} tidak boleh negatif.`
       );
     }
+    assertFiniteMoney(unitPrice, `Harga item baris #${rowNo}`);
 
     let normDuration: number | null = null;
     let lineTotal = 0;
@@ -286,7 +298,9 @@ export function computeInvoiceTotals(rawInput: unknown): ComputedInvoice {
         );
       }
       normDuration = n;
-      lineTotal = roundNonNegative(qty * n * unitPrice);
+      lineTotal = roundNonNegative(
+        assertFiniteMoney(qty * n * unitPrice, `Total item baris #${rowNo}`)
+      );
     } else {
       const d = item.duration;
       if (d !== undefined && d !== null) {
@@ -298,18 +312,24 @@ export function computeInvoiceTotals(rawInput: unknown): ComputedInvoice {
         }
         if (d > 0) {
           normDuration = d;
-          lineTotal = roundNonNegative(qty * d * unitPrice);
+          lineTotal = roundNonNegative(
+            assertFiniteMoney(qty * d * unitPrice, `Total item baris #${rowNo}`)
+          );
         } else {
           normDuration = null;
-          lineTotal = roundNonNegative(qty * unitPrice);
+          lineTotal = roundNonNegative(
+            assertFiniteMoney(qty * unitPrice, `Total item baris #${rowNo}`)
+          );
         }
       } else {
         normDuration = null;
-        lineTotal = roundNonNegative(qty * unitPrice);
+        lineTotal = roundNonNegative(
+          assertFiniteMoney(qty * unitPrice, `Total item baris #${rowNo}`)
+        );
       }
     }
 
-    subtotal += lineTotal;
+    subtotal = assertFiniteMoney(subtotal + lineTotal, "Subtotal invoice");
     computedItems.push({
       sort_order: idx,
       description: desc,
@@ -385,15 +405,24 @@ export function computeInvoiceTotals(rawInput: unknown): ComputedInvoice {
     );
   }
 
-  const taxBase = Math.max(0, subtotal - discountAmount);
-  const taxAmount = taxEnabled ? roundNonNegative((taxBase * taxRate) / 100) : 0;
-  const totalAmount = taxBase + taxAmount;
+  const taxBase = assertFiniteMoney(
+    Math.max(0, subtotal - discountAmount),
+    "Dasar pengenaan pajak"
+  );
+  const taxAmount = taxEnabled
+    ? roundNonNegative(
+        assertFiniteMoney((taxBase * taxRate) / 100, "Nilai pajak")
+      )
+    : 0;
+  const totalAmount = assertFiniteMoney(taxBase + taxAmount, "Total tagihan");
 
   const rawDp = rawInput.down_payment;
   if (typeof rawDp !== "number" || !Number.isFinite(rawDp) || rawDp < 0) {
     throw new AppError(400, "Down Payment (DP) tidak boleh negatif.");
   }
-  const downPayment = roundNonNegative(rawDp);
+  const downPayment = roundNonNegative(
+    assertFiniteMoney(rawDp, "Down Payment (DP)")
+  );
   if (downPayment > totalAmount) {
     throw new AppError(
       400,
@@ -409,15 +438,24 @@ export function computeInvoiceTotals(rawInput: unknown): ComputedInvoice {
   ) {
     throw new AppError(400, "Pelunasan tidak boleh negatif.");
   }
-  const settlementAmount = roundNonNegative(rawSettlement);
-  if (downPayment + settlementAmount > totalAmount) {
+  const settlementAmount = roundNonNegative(
+    assertFiniteMoney(rawSettlement, "Pelunasan")
+  );
+  const paidTotal = assertFiniteMoney(
+    downPayment + settlementAmount,
+    "Total DP dan Pelunasan"
+  );
+  if (paidTotal > totalAmount) {
     throw new AppError(
       400,
       "Total DP dan Pelunasan tidak boleh melebihi Total tagihan."
     );
   }
 
-  const balanceDue = Math.max(0, totalAmount - downPayment - settlementAmount);
+  const balanceDue = assertFiniteMoney(
+    Math.max(0, totalAmount - downPayment - settlementAmount),
+    "Sisa tagihan"
+  );
   const status = deriveActiveStatus(
     totalAmount,
     downPayment,

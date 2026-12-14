@@ -17,7 +17,11 @@ import {
 } from "../sequence";
 import { nowWita } from "../time";
 import { AppError, type AppVariables, type Env } from "../types";
-import { validateAndNormalizeImageAsset, validateAssetKind } from "./auxiliary";
+import {
+  MAX_HOLD_PAYLOAD_BYTES,
+  validateAndNormalizeImageAsset,
+  validateAssetKind,
+} from "./auxiliary";
 
 export interface MigrationCounts {
   users: number;
@@ -37,6 +41,16 @@ export interface MigrationReport {
 }
 
 const BATCH_CHUNK_SIZE = 50;
+const MAX_MIGRATION_BODY_BYTES = 10 * 1024 * 1024;
+const MAX_MIGRATION_USERS = 200;
+const MAX_MIGRATION_SETTINGS = 200;
+const MAX_MIGRATION_ASSETS = 10;
+const MAX_MIGRATION_CATALOG_ITEMS = 1_000;
+const MAX_MIGRATION_BANK_ACCOUNTS = 200;
+const MAX_MIGRATION_SEQUENCES = 200;
+const MAX_MIGRATION_INVOICES = 2_000;
+const MAX_MIGRATION_HOLDS = 200;
+const utf8Encoder = new TextEncoder();
 
 function emptyCounts(): MigrationCounts {
   return {
@@ -56,9 +70,33 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function parseJsonObject(c: Context): Promise<Record<string, unknown>> {
+  const rawLength = c.req.header("Content-Length");
+  if (rawLength !== undefined) {
+    const parsedLength = Number(rawLength);
+    if (Number.isFinite(parsedLength) && parsedLength > MAX_MIGRATION_BODY_BYTES) {
+      throw new AppError(
+        413,
+        "Ukuran payload migrasi melebihi batas maksimum 10 MB."
+      );
+    }
+  }
+
+  let rawText: string;
+  try {
+    rawText = await c.req.text();
+  } catch {
+    throw new AppError(400, "Format JSON payload migrasi tidak valid.");
+  }
+  if (utf8Encoder.encode(rawText).byteLength > MAX_MIGRATION_BODY_BYTES) {
+    throw new AppError(
+      413,
+      "Ukuran payload migrasi melebihi batas maksimum 10 MB."
+    );
+  }
+
   let parsed: unknown;
   try {
-    parsed = await c.req.json();
+    parsed = JSON.parse(rawText);
   } catch {
     throw new AppError(400, "Format JSON payload migrasi tidak valid.");
   }
@@ -66,6 +104,36 @@ async function parseJsonObject(c: Context): Promise<Record<string, unknown>> {
     throw new AppError(400, "Format JSON payload migrasi tidak valid.");
   }
   return parsed;
+}
+
+function assertSectionBounds(body: Record<string, unknown>): void {
+  const arrayLimits: Array<[string, number]> = [
+    ["users", MAX_MIGRATION_USERS],
+    ["assets", MAX_MIGRATION_ASSETS],
+    ["catalog_items", MAX_MIGRATION_CATALOG_ITEMS],
+    ["bank_accounts", MAX_MIGRATION_BANK_ACCOUNTS],
+    ["sequences", MAX_MIGRATION_SEQUENCES],
+    ["invoices", MAX_MIGRATION_INVOICES],
+    ["holds", MAX_MIGRATION_HOLDS],
+  ];
+  for (const [key, max] of arrayLimits) {
+    const val = body[key];
+    if (Array.isArray(val) && val.length > max) {
+      throw new AppError(
+        413,
+        `Jumlah entri '${key}' (${val.length}) melebihi batas maksimum ${max} per migrasi.`
+      );
+    }
+  }
+  if (
+    isPlainRecord(body.settings) &&
+    Object.keys(body.settings).length > MAX_MIGRATION_SETTINGS
+  ) {
+    throw new AppError(
+      413,
+      `Jumlah pengaturan ('settings') melebihi batas maksimum ${MAX_MIGRATION_SETTINGS} per migrasi.`
+    );
+  }
 }
 
 async function executeInBatches(
@@ -755,6 +823,35 @@ async function importHolds(
       report.skipped.holds += 1;
       continue;
     }
+    if (utf8Encoder.encode(payloadJson).byteLength > MAX_HOLD_PAYLOAD_BYTES) {
+      addWarning(
+        report,
+        "holds",
+        `Hold dilewati: ukuran payload_json melebihi batas ${MAX_HOLD_PAYLOAD_BYTES} byte.`
+      );
+      report.skipped.holds += 1;
+      continue;
+    }
+    try {
+      const parsedHoldPayload: unknown = JSON.parse(payloadJson);
+      if (!isPlainRecord(parsedHoldPayload)) {
+        addWarning(
+          report,
+          "holds",
+          "Hold dilewati: payload_json harus berupa objek JSON."
+        );
+        report.skipped.holds += 1;
+        continue;
+      }
+    } catch {
+      addWarning(
+        report,
+        "holds",
+        "Hold dilewati: format payload_json bukan JSON yang valid."
+      );
+      report.skipped.holds += 1;
+      continue;
+    }
 
     const billTo = typeof raw.bill_to === "string" ? raw.bill_to.trim() : "";
     const totalAmount =
@@ -797,6 +894,7 @@ migrationRoutes.use("*", requireAuth, requireAdmin);
 migrationRoutes.post("/import", async (c) => {
   const caller = c.get("user");
   const body = await parseJsonObject(c);
+  assertSectionBounds(body);
   const now = nowWita();
 
   const overwriteUsers = body.overwrite_users === true;
