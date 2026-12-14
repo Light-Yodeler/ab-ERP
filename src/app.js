@@ -124,6 +124,9 @@
     if (cmd === 'export_tax_report_pdf') {
       return 'Laporan PDF berhasil disimpan ke: /tmp/Anda_Report_Mock.pdf';
     }
+    if (cmd === 'export_tourism_report_pdf') {
+      return 'Laporan Form 1 PDF berhasil disimpan ke: /tmp/Form1_Wisatawan_Mock.pdf';
+    }
     if (cmd === 'get_transactions') {
       return {
         items: [
@@ -3670,6 +3673,33 @@
         await loadTourismData();
       });
     }
+
+    const btnExportPdf = document.getElementById('btn-export-tourism-pdf');
+    if (btnExportPdf) {
+      btnExportPdf.addEventListener('click', async () => {
+        const month = state.tourismMonth || document.getElementById('tourism-month-select')?.value;
+        if (!month || btnExportPdf.disabled) return;
+        const origHtml = btnExportPdf.innerHTML;
+        btnExportPdf.disabled = true;
+        btnExportPdf.textContent = 'Membuat PDF...';
+        try {
+          const msg = await invoke('export_tourism_report_pdf', {
+            unit: state.activeUnit,
+            month,
+            roomCapacity: state.tourismRoomCapacity,
+            accommodationType: state.tourismAccType,
+          });
+          if (msg && !String(msg).toLowerCase().includes('dibatalkan')) {
+            await appSuccess(msg, 'PDF Tersimpan');
+          }
+        } catch (err) {
+          await appError(`Gagal menyimpan laporan Form 1 PDF: ${err}`, 'Gagal');
+        } finally {
+          btnExportPdf.disabled = false;
+          btnExportPdf.innerHTML = origHtml;
+        }
+      });
+    }
   }
 
   async function loadTourismData() {
@@ -6245,42 +6275,62 @@
     }
   }
 
+  function renderInvHoldRowHtml(h) {
+    const isRoom = h.invoice_type === 'room';
+    const typePill = isRoom
+      ? '<span class="inv-type-pill is-room">Kamar</span>'
+      : '<span class="inv-type-pill is-restaurant">Resto</span>';
+    const guest = (h.bill_to || '').trim() || '(Tanpa Nama Tamu)';
+    const isActive = state.invActiveHoldId === h.id;
+    return `
+      <div class="inv-hold-row">
+        <div class="inv-hold-info">
+          ${typePill}
+          <strong>${escapeHtml(guest)}</strong>
+          <span class="font-mono text-muted">${escapeHtml(formatRupiah(h.total_amount))}</span>
+          ${isActive ? '<span class="inv-status-pill is-dp">Sedang Dibuka</span>' : ''}
+        </div>
+        <div class="inv-hold-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-hold-action="resume" data-id="${escapeHtml(h.id)}">Lanjutkan</button>
+          <button type="button" class="btn btn-danger btn-sm" data-hold-action="delete" data-id="${escapeHtml(h.id)}">Hapus</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderInvHoldsPanel() {
     const panel = document.getElementById('inv-holds-panel');
     const list = document.getElementById('inv-holds-list');
     const title = document.getElementById('inv-holds-title');
-    if (!panel || !list) return;
+    const headerBtn = document.getElementById('btn-inv-holds');
+    const dialogList = document.getElementById('inv-holds-dialog-list');
+    const dialogTitle = document.getElementById('inv-holds-dialog-title');
 
     const holds = state.invHolds || [];
-    panel.classList.toggle('hidden', holds.length === 0);
+    const cloudUnauth = Boolean(state.invCloudStatus?.cloud_enabled && !state.invCloudStatus?.cloud_connected);
+
+    if (headerBtn) {
+      headerBtn.textContent = holds.length > 0 ? `Antrean Hold (${holds.length})` : 'Antrean Hold';
+    }
     if (title) title.textContent = `Daftar Invoice Ditahan / Hold (${holds.length})`;
-    if (holds.length === 0) {
-      list.innerHTML = '';
-      return;
+    if (dialogTitle) dialogTitle.textContent = `Antrean Invoice Ditahan / Hold (${holds.length})`;
+
+    const rowsHtml = holds.map(renderInvHoldRowHtml).join('');
+
+    if (panel && list) {
+      panel.classList.toggle('hidden', holds.length === 0);
+      list.innerHTML = holds.length === 0 ? '' : rowsHtml;
     }
 
-    list.innerHTML = holds.map((h) => {
-      const isRoom = h.invoice_type === 'room';
-      const typePill = isRoom
-        ? '<span class="inv-type-pill is-room">Kamar</span>'
-        : '<span class="inv-type-pill is-restaurant">Resto</span>';
-      const guest = (h.bill_to || '').trim() || '(Tanpa Nama Tamu)';
-      const isActive = state.invActiveHoldId === h.id;
-      return `
-        <div class="inv-hold-row">
-          <div class="inv-hold-info">
-            ${typePill}
-            <strong>${escapeHtml(guest)}</strong>
-            <span class="font-mono text-muted">${escapeHtml(formatRupiah(h.total_amount))}</span>
-            ${isActive ? '<span class="inv-status-pill is-dp">Sedang Dibuka</span>' : ''}
-          </div>
-          <div class="inv-hold-actions">
-            <button type="button" class="btn btn-secondary btn-sm" data-hold-action="resume" data-id="${escapeHtml(h.id)}">Lanjutkan</button>
-            <button type="button" class="btn btn-danger btn-sm" data-hold-action="delete" data-id="${escapeHtml(h.id)}">Hapus</button>
-          </div>
-        </div>
-      `;
-    }).join('');
+    if (dialogList) {
+      if (cloudUnauth) {
+        dialogList.innerHTML = '<div class="inv-holds-empty">Masuk ke Cloud Invoice terlebih dahulu untuk memuat antrean Hold dari server.</div>';
+      } else if (holds.length === 0) {
+        dialogList.innerHTML = '<div class="inv-holds-empty">Belum ada invoice yang ditahan (Hold). Gunakan tombol "Tahan (Hold)" di formulir untuk menyimpan draf sementara.</div>';
+      } else {
+        dialogList.innerHTML = rowsHtml;
+      }
+    }
   }
 
   async function refreshInvCatalogAndBanks({ preferredBank = null } = {}) {
@@ -7346,7 +7396,7 @@
     document.getElementById('inv-holds-panel')?.classList.add('hidden');
     document.getElementById('inv-edit-banner')?.classList.add('hidden');
     document.getElementById('inv-archive-preview-banner')?.classList.add('hidden');
-    ['dialog-inv-settings', 'dialog-inv-catalog', 'dialog-inv-cloud-sync', 'dialog-inv-cloud-login', 'dialog-inv-cloud-users'].forEach((id) => {
+    ['dialog-inv-holds', 'dialog-inv-settings', 'dialog-inv-catalog', 'dialog-inv-cloud-sync', 'dialog-inv-cloud-login', 'dialog-inv-cloud-users'].forEach((id) => {
       const d = document.getElementById(id);
       if (d?.open) d.close();
     });
@@ -7860,9 +7910,7 @@
       }
     });
 
-    document.getElementById('inv-holds-list')?.addEventListener('click', async (e) => {
-      const btn = e.target.closest('button[data-hold-action]');
-      if (!btn || btn.disabled) return;
+    async function handleInvHoldAction(btn, { closeDialog = false } = {}) {
       const action = btn.dataset.holdAction;
       const id = parseInt(btn.dataset.id, 10);
       const hold = (state.invHolds || []).find((h) => h.id === id);
@@ -7875,6 +7923,7 @@
           parsed.activeHoldId = hold.id;
           parsed.editingId = null;
           applyInvDraftToForm(parsed, { markClean: true });
+          if (closeDialog) document.getElementById('dialog-inv-holds')?.close();
           showInvStatus(`Melanjutkan invoice Hold: ${hold.bill_to || 'Tanpa Nama'}.`, 'info');
         } catch (err) {
           showInvStatus(`Gagal membaca data Hold: ${err}`, 'error');
@@ -7901,7 +7950,51 @@
           btn.disabled = false;
         }
       }
+    }
+
+    document.getElementById('inv-holds-list')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-hold-action]');
+      if (!btn || btn.disabled) return;
+      await handleInvHoldAction(btn, { closeDialog: false });
     });
+
+    document.getElementById('inv-holds-dialog-list')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-hold-action]');
+      if (!btn || btn.disabled) return;
+      await handleInvHoldAction(btn, { closeDialog: true });
+    });
+
+    const holdsDlg = document.getElementById('dialog-inv-holds');
+    const setHoldsDlgStatus = (msg, type = 'info') => {
+      const el = document.getElementById('inv-holds-dialog-status');
+      if (!el) return;
+      if (!msg) {
+        el.classList.add('hidden');
+        el.textContent = '';
+        return;
+      }
+      el.className = `cert-status-line ${type}`;
+      el.textContent = msg;
+    };
+
+    document.getElementById('btn-inv-holds')?.addEventListener('click', async () => {
+      setHoldsDlgStatus('Memuat antrean Hold...', 'info');
+      holdsDlg?.showModal();
+      await refreshInvHolds();
+      setHoldsDlgStatus('');
+    });
+
+    document.getElementById('btn-inv-holds-refresh')?.addEventListener('click', async () => {
+      setHoldsDlgStatus('Memuat ulang antrean Hold...', 'info');
+      await refreshInvHolds();
+      setHoldsDlgStatus('');
+    });
+
+    document.getElementById('btn-inv-holds-inline-refresh')?.addEventListener('click', async () => {
+      await refreshInvHolds();
+    });
+
+    document.getElementById('btn-close-inv-holds')?.addEventListener('click', () => holdsDlg?.close());
 
     document.getElementById('btn-inv-duplicate')?.addEventListener('click', async () => {
       const payload = collectInvFormPayload();

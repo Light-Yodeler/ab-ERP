@@ -805,6 +805,11 @@
               Segarkan
             </button>
           </div>
+          <div class="header-actions">
+            <button type="button" id="btn-export-tourism-pdf" class="btn btn-primary btn-sm" title="Simpan Form 1 Pendataan Wisatawan sebagai PDF">
+              Simpan PDF
+            </button>
+          </div>
         </div>
 
         <!-- Identitas Header Blanko Form 1 -->
@@ -1340,6 +1345,9 @@
             <span id="inv-summary-counts" class="card-subtitle">0 Tersimpan</span>
           </div>
           <div class="header-actions">
+            <button type="button" id="btn-inv-holds" class="btn btn-secondary">
+              Antrean Hold
+            </button>
             <button type="button" id="btn-inv-catalog" class="btn btn-secondary">
               Katalog Item &amp; Bank
             </button>
@@ -1381,6 +1389,7 @@
             <div id="inv-holds-panel" class="inv-holds-panel hidden">
               <div class="inv-holds-header">
                 <span id="inv-holds-title" class="cert-field-label">Daftar Invoice Ditahan (Hold)</span>
+                <button type="button" id="btn-inv-holds-inline-refresh" class="btn btn-secondary btn-sm">Muat Ulang</button>
               </div>
               <div id="inv-holds-list" class="inv-holds-list"></div>
             </div>
@@ -2473,6 +2482,21 @@
         <button type="submit" id="btn-save-inv-settings" class="btn cert-btn-primary">Simpan Pengaturan</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Native Dialog: Antrean Invoice Ditahan (Hold) -->
+  <dialog id="dialog-inv-holds" class="cert-catalog-dialog" aria-labelledby="inv-holds-dialog-title">
+    <div class="modal-header">
+      <h2 id="inv-holds-dialog-title" class="modal-title">Antrean Invoice Ditahan (Hold)</h2>
+      <div class="inv-holds-dialog-header-actions">
+        <button type="button" id="btn-inv-holds-refresh" class="btn btn-secondary btn-sm">Muat Ulang</button>
+        <button type="button" id="btn-close-inv-holds" class="btn-close-modal" aria-label="Tutup antrean hold">&times;</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div id="inv-holds-dialog-status" class="cert-status-line info hidden" role="status" aria-live="polite"></div>
+      <div id="inv-holds-dialog-list" class="inv-holds-list"></div>
+    </div>
   </dialog>
 
   <!-- Native Dialog: Katalog Item & Rekening Bank Invoice -->

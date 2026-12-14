@@ -1192,11 +1192,438 @@ pub fn export_tax_report_pdf(
         .map_err(|e| format!("Gagal menyimpan berkas PDF laporan: {}", e))
 }
 
+fn format_month_title_case(month_upper: &str) -> String {
+    let mut chars = month_upper.trim().chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
+    }
+}
+
+fn render_svg_checkbox(x: f64, y: f64, checked: bool, label: &str) -> String {
+    let box_fill = if checked { "#111827" } else { "#ffffff" };
+    let tick = if checked {
+        format!(
+            "<path d=\"M{:.2} {:.2} L{:.2} {:.2} L{:.2} {:.2}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"0.55\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+            x + 0.72,
+            y + 1.68,
+            x + 1.38,
+            y + 2.34,
+            x + 2.48,
+            y + 0.92
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"3.20\" height=\"3.20\" rx=\"0.4\" fill=\"{box_fill}\" stroke=\"#111827\" stroke-width=\"0.35\"/>\
+{tick}\
+<text x=\"{lx:.2}\" y=\"{ly:.2}\" font-size=\"2.35\" font-weight=\"700\" fill=\"#111827\">{lbl}</text>",
+        lx = x + 4.4,
+        ly = y + 2.45,
+        lbl = escape_xml(label),
+    )
+}
+
+/// Renders an A4 Portrait (`210mm x 297mm`) Form 1 Dinas Pariwisata tourism report SVG.
+pub fn render_tourism_report_svg(report: &TourismFormReport, sign_name: &str) -> String {
+    use std::fmt::Write;
+
+    let acc_name = if report.accommodation_name.trim().is_empty() {
+        "-"
+    } else {
+        report.accommodation_name.trim()
+    };
+    let occ_pct = format!("{:.1}%", report.occupancy_rate_pct).replace('.', ",");
+    let avg_stay = format!("{:.2} Malam", report.avg_stay_nights).replace('.', ",");
+    let month_title = format_month_title_case(&report.month_name);
+    let signer = if sign_name.trim().is_empty() {
+        "Pimpinan / Pengelola"
+    } else {
+        sign_name.trim()
+    };
+
+    let chk_bintang = render_svg_checkbox(
+        52.0,
+        41.0,
+        report.accommodation_type.eq_ignore_ascii_case("Hotel Bintang"),
+        "HOTEL BINTANG",
+    );
+    let chk_non_bintang = render_svg_checkbox(
+        95.0,
+        41.0,
+        report
+            .accommodation_type
+            .eq_ignore_ascii_case("Hotel Non Bintang"),
+        "HOTEL NON BINTANG",
+    );
+    let chk_homestay = render_svg_checkbox(
+        148.0,
+        41.0,
+        report.accommodation_type.eq_ignore_ascii_case("Homestay"),
+        "HOMESTAY",
+    );
+
+    // Table 1: Weekly rows (Minggu 1..4)
+    let t1_top = 77.0_f64;
+    let t1_h1 = 5.4_f64;
+    let t1_h2 = 5.4_f64;
+    let t1_body_y = t1_top + t1_h1 + t1_h2; // 87.8
+    let t1_row_h = 5.6_f64;
+    let mut t1_rows_svg = String::with_capacity(2048);
+
+    for (idx, w) in report.weekly_rows.iter().enumerate() {
+        let ry = t1_body_y + (idx as f64) * t1_row_h;
+        let ty = ry + 3.75;
+        let bg = if idx % 2 == 1 { "#f9fafb" } else { "#ffffff" };
+        let _ = write!(
+            t1_rows_svg,
+            r##"<rect x="10.00" y="{ry:.2}" width="190.00" height="{t1_row_h:.2}" fill="{bg}" stroke="#d1d5db" stroke-width="0.22"/>
+<text x="12.20" y="{ty:.2}" font-size="2.3" font-weight="700" fill="#111827">{label}</text>
+<text x="55.50" y="{ty:.2}" text-anchor="middle" font-size="2.35" fill="#111827">{d_ci}</text>
+<text x="70.50" y="{ty:.2}" text-anchor="middle" font-size="2.35" fill="#111827">{d_co}</text>
+<text x="85.50" y="{ty:.2}" text-anchor="middle" font-size="2.35" fill="#111827">{f_ci}</text>
+<text x="100.50" y="{ty:.2}" text-anchor="middle" font-size="2.35" fill="#111827">{f_co}</text>
+<text x="117.00" y="{ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{r_occ}</text>
+<text x="135.00" y="{ty:.2}" text-anchor="middle" font-size="2.35" fill="#4b5563">{r_vac}</text>
+<text x="154.00" y="{ty:.2}" text-anchor="middle" font-size="2.35" fill="#111827">{b_co}</text>
+<text x="174.00" y="{ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{b_occ}</text>
+<text x="192.00" y="{ty:.2}" text-anchor="middle" font-size="2.15" fill="#4b5563">{days} hr</text>
+"##,
+            label = escape_xml(&truncate_with_ellipsis(&w.label, 22)),
+            d_ci = w.domestic_check_in,
+            d_co = w.domestic_check_out,
+            f_ci = w.foreign_check_in,
+            f_co = w.foreign_check_out,
+            r_occ = w.room_occupied,
+            r_vac = w.room_vacant,
+            b_co = w.bed_check_out,
+            b_occ = w.bed_occupied,
+            days = w.days_count,
+        );
+    }
+
+    let t1_foot_y = t1_body_y + (report.weekly_rows.len() as f64) * t1_row_h;
+    let t1_foot_h = 6.0_f64;
+    let t1_foot_ty = t1_foot_y + 4.0;
+    let t1_bottom = t1_foot_y + t1_foot_h;
+
+    let mut t1_lines = String::with_capacity(256);
+    // Vertical column dividers across body + footer
+    for cx in [48.0_f64, 63.0, 78.0, 93.0, 108.0, 126.0, 144.0, 164.0, 184.0] {
+        let top_y = if [63.0, 93.0, 126.0, 164.0].contains(&cx) {
+            t1_top + t1_h1
+        } else {
+            t1_top
+        };
+        let _ = write!(
+            t1_lines,
+            "<line x1=\"{cx:.2}\" y1=\"{top_y:.2}\" x2=\"{cx:.2}\" y2=\"{t1_bottom:.2}\" stroke=\"#d1d5db\" stroke-width=\"0.22\"/>"
+        );
+    }
+
+    // Table 2: Top 10 Origins
+    let t2_top = t1_bottom + 9.5;
+    let t2_h1 = 5.4_f64;
+    let t2_h2 = 5.4_f64;
+    let t2_body_y = t2_top + t2_h1 + t2_h2;
+    let t2_row_h = 5.6_f64;
+    let mut t2_rows_svg = String::with_capacity(2560);
+
+    for i in 0..10 {
+        let ry = t2_body_y + (i as f64) * t2_row_h;
+        let ty = ry + 3.75;
+        let bg = if i % 2 == 1 { "#f9fafb" } else { "#ffffff" };
+        let (f_name, f_count, f_fill) = match report.foreign_origins.get(i) {
+            Some(item) => (
+                truncate_with_ellipsis(&item.origin_name, 30),
+                format!("{} Orang", item.guest_count),
+                "#111827",
+            ),
+            None => ("-".to_string(), "-".to_string(), "#9ca3af"),
+        };
+        let (d_name, d_count, d_fill) = match report.domestic_origins.get(i) {
+            Some(item) => (
+                truncate_with_ellipsis(&item.origin_name, 30),
+                format!("{} Orang", item.guest_count),
+                "#111827",
+            ),
+            None => ("-".to_string(), "-".to_string(), "#9ca3af"),
+        };
+
+        let _ = write!(
+            t2_rows_svg,
+            r##"<rect x="10.00" y="{ry:.2}" width="190.00" height="{t2_row_h:.2}" fill="{bg}" stroke="#d1d5db" stroke-width="0.22"/>
+<text x="16.00" y="{ty:.2}" text-anchor="middle" font-size="2.3" fill="#4b5563">{no}.</text>
+<text x="24.20" y="{ty:.2}" font-size="2.3" font-weight="600" fill="{f_fill}">{f_name}</text>
+<text x="109.00" y="{ty:.2}" text-anchor="end" font-size="2.3" fill="{f_fill}">{f_count}</text>
+<text x="113.20" y="{ty:.2}" font-size="2.3" font-weight="600" fill="{d_fill}">{d_name}</text>
+<text x="198.00" y="{ty:.2}" text-anchor="end" font-size="2.3" fill="{d_fill}">{d_count}</text>
+"##,
+            no = i + 1,
+            f_fill = f_fill,
+            f_name = escape_xml(&f_name),
+            f_count = escape_xml(&f_count),
+            d_fill = d_fill,
+            d_name = escape_xml(&d_name),
+            d_count = escape_xml(&d_count),
+        );
+    }
+
+    let t2_bottom = t2_body_y + 10.0 * t2_row_h;
+    let mut t2_lines = String::with_capacity(192);
+    for cx in [22.0_f64, 84.0, 111.0, 173.0] {
+        let top_y = if cx == 84.0 || cx == 173.0 {
+            t2_top + t2_h1
+        } else {
+            t2_top
+        };
+        let _ = write!(
+            t2_lines,
+            "<line x1=\"{cx:.2}\" y1=\"{top_y:.2}\" x2=\"{cx:.2}\" y2=\"{t2_bottom:.2}\" stroke=\"#d1d5db\" stroke-width=\"0.22\"/>"
+        );
+    }
+
+    let origins_note_y = t2_bottom + 4.3;
+    let origins_note = if report.foreign_origins.len() > 10 || report.domestic_origins.len() > 10 {
+        format!(
+            "Total terdata: {} Negara Mancanegara | {} Daerah Nusantara (tabel mencetak 10 besar sesuai blanko Form 1).",
+            report.foreign_origins.len(),
+            report.domestic_origins.len()
+        )
+    } else {
+        format!(
+            "Total terdata: {} Negara Mancanegara | {} Daerah Nusantara.",
+            report.foreign_origins.len(),
+            report.domestic_origins.len()
+        )
+    };
+
+    let stay_box_y = origins_note_y + 3.5;
+    let chk_stay_1 = render_svg_checkbox(88.0, stay_box_y + 5.8, report.stay_category == "1-2 MALAM", "1-2 MALAM");
+    let chk_stay_2 = render_svg_checkbox(125.0, stay_box_y + 5.8, report.stay_category == "3 MALAM", "3 MALAM");
+    let chk_stay_3 = render_svg_checkbox(160.0, stay_box_y + 5.8, report.stay_category == "> 3 MALAM", "> 3 MALAM");
+
+    let sig_y = stay_box_y + 23.0;
+    let tot = &report.weekly_total;
+
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="297mm" viewBox="0 0 210 297" font-family="Roboto, sans-serif">
+<rect x="0" y="0" width="210" height="297" fill="#ffffff"/>
+
+<!-- Header -->
+<text x="10.00" y="14.20" font-size="4.3" font-weight="700" fill="#111827">PENDATAAN WISATAWAN PER BULAN</text>
+<text x="10.00" y="18.80" font-size="2.55" font-weight="600" fill="#4b5563">DINAS PARIWISATA KABUPATEN LOMBOK TENGAH • BLANKO FORM 1</text>
+
+<rect x="158.00" y="10.00" width="42.00" height="7.40" rx="0.8" fill="#ffffff" stroke="#111827" stroke-width="0.35"/>
+<text x="179.00" y="14.60" text-anchor="middle" font-size="2.5" font-weight="700" fill="#111827">RAHASIA · FORM 1</text>
+
+<line x1="10.00" y1="22.30" x2="200.00" y2="22.30" stroke="#111827" stroke-width="0.45"/>
+
+<!-- Identity & Accommodation Type Box -->
+<rect x="10.00" y="25.20" width="190.00" height="25.00" rx="1.1" fill="#f9fafb" stroke="#d1d5db" stroke-width="0.3"/>
+<text x="14.00" y="29.80" font-size="2.0" font-weight="700" fill="#6b7280">NAMA AKOMODASI</text>
+<text x="14.00" y="34.00" font-size="2.8" font-weight="700" fill="#111827">{acc_name}</text>
+
+<text x="95.00" y="29.80" font-size="2.0" font-weight="700" fill="#6b7280">BULAN / TAHUN</text>
+<text x="95.00" y="34.00" font-size="2.8" font-weight="700" fill="#111827">{month_name} {year}</text>
+
+<text x="140.00" y="29.80" font-size="2.0" font-weight="700" fill="#6b7280">JUMLAH KAMAR</text>
+<text x="140.00" y="34.00" font-size="2.8" font-weight="700" fill="#111827">{room_capacity} Kamar</text>
+
+<text x="172.00" y="29.80" font-size="2.0" font-weight="700" fill="#6b7280">TINGKAT HUNIAN</text>
+<text x="172.00" y="34.00" font-size="2.8" font-weight="700" fill="#111827">{occ_pct}</text>
+
+<line x1="14.00" y1="37.40" x2="196.00" y2="37.40" stroke="#e5e7eb" stroke-width="0.28"/>
+<text x="14.00" y="43.45" font-size="2.15" font-weight="700" fill="#4b5563">JENIS AKOMODASI:</text>
+{chk_bintang}
+{chk_non_bintang}
+{chk_homestay}
+
+<!-- 4 KPI Cards -->
+<rect x="10.00" y="53.20" width="45.25" height="14.50" rx="1.0" fill="#f9fafb" stroke="#d1d5db" stroke-width="0.28"/>
+<text x="13.00" y="57.20" font-size="2.0" font-weight="700" fill="#6b7280">TOTAL RESERVASI</text>
+<text x="13.00" y="62.20" font-size="3.4" font-weight="700" fill="#111827">{total_res}</text>
+<text x="13.00" y="65.70" font-size="1.9" fill="#6b7280">Data check-in periode ini</text>
+
+<rect x="58.25" y="53.20" width="45.25" height="14.50" rx="1.0" fill="#f9fafb" stroke="#d1d5db" stroke-width="0.28"/>
+<text x="61.25" y="57.20" font-size="2.0" font-weight="700" fill="#6b7280">TOTAL WISATAWAN</text>
+<text x="61.25" y="62.20" font-size="3.4" font-weight="700" fill="#111827">{total_guests} Orang</text>
+<text x="61.25" y="65.70" font-size="1.9" fill="#6b7280">Dom: {dom_guests} | Mnc: {intl_guests}</text>
+
+<rect x="106.50" y="53.20" width="45.25" height="14.50" rx="1.0" fill="#f9fafb" stroke="#d1d5db" stroke-width="0.28"/>
+<text x="109.50" y="57.20" font-size="2.0" font-weight="700" fill="#6b7280">KAMAR TERISI</text>
+<text x="109.50" y="62.20" font-size="3.2" font-weight="700" fill="#111827">{total_rn} Room-Night</text>
+<text x="109.50" y="65.70" font-size="1.9" fill="#6b7280">Vacant: {tot_vac} Room-Night</text>
+
+<rect x="154.75" y="53.20" width="45.25" height="14.50" rx="1.0" fill="#f9fafb" stroke="#d1d5db" stroke-width="0.28"/>
+<text x="157.75" y="57.20" font-size="2.0" font-weight="700" fill="#6b7280">TEMPAT TIDUR TERISI</text>
+<text x="157.75" y="62.20" font-size="3.2" font-weight="700" fill="#111827">{total_bn} Bed-Night</text>
+<text x="157.75" y="65.70" font-size="1.9" fill="#6b7280">Check Out (Bed): {tot_bco}</text>
+
+<!-- Table 1 Header -->
+<text x="10.00" y="74.60" font-size="2.65" font-weight="700" fill="#111827">TABEL 1: REKAPITULASI MINGGUAN (MINGGU 1 s/d 4)</text>
+<text x="200.00" y="74.60" text-anchor="end" font-size="2.2" fill="#4b5563">{days_in_month} Hari Kalender</text>
+
+<rect x="10.00" y="{t1_top:.2}" width="190.00" height="{t1_head_h:.2}" fill="#f3f4f6" stroke="#d1d5db" stroke-width="0.25"/>
+<line x1="48.00" y1="{t1_r2_y:.2}" x2="184.00" y2="{t1_r2_y:.2}" stroke="#d1d5db" stroke-width="0.22"/>
+<text x="29.00" y="{t1_r1_mid_ty:.2}" text-anchor="middle" font-size="2.2" font-weight="700" fill="#111827">Periode Mingguan</text>
+<text x="63.00" y="{t1_r1_ty:.2}" text-anchor="middle" font-size="2.15" font-weight="700" fill="#111827">Wis. Domestik</text>
+<text x="93.00" y="{t1_r1_ty:.2}" text-anchor="middle" font-size="2.15" font-weight="700" fill="#111827">Wis. Mancanegara</text>
+<text x="126.00" y="{t1_r1_ty:.2}" text-anchor="middle" font-size="2.15" font-weight="700" fill="#111827">Total Kamar</text>
+<text x="164.00" y="{t1_r1_ty:.2}" text-anchor="middle" font-size="2.15" font-weight="700" fill="#111827">Total Tempat Tidur</text>
+<text x="192.00" y="{t1_r1_mid_ty:.2}" text-anchor="middle" font-size="2.2" font-weight="700" fill="#111827">Ket.</text>
+
+<text x="55.50" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">In</text>
+<text x="70.50" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">Out</text>
+<text x="85.50" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">In</text>
+<text x="100.50" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">Out</text>
+<text x="117.00" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">Occ</text>
+<text x="135.00" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">Vac</text>
+<text x="154.00" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">CO Bed</text>
+<text x="174.00" y="{t1_r2_ty:.2}" text-anchor="middle" font-size="2.05" font-weight="700" fill="#374151">Occ Bed</text>
+
+{t1_rows_svg}
+
+<rect x="10.00" y="{t1_foot_y:.2}" width="190.00" height="{t1_foot_h:.2}" fill="#e5e7eb" stroke="#d1d5db" stroke-width="0.25"/>
+<text x="12.20" y="{t1_foot_ty:.2}" font-size="2.3" font-weight="700" fill="#111827">TOTAL ({days_in_month} Hari)</text>
+<text x="55.50" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_d_ci}</text>
+<text x="70.50" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_d_co}</text>
+<text x="85.50" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_f_ci}</text>
+<text x="100.50" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_f_co}</text>
+<text x="117.00" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_r_occ}</text>
+<text x="135.00" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_vac}</text>
+<text x="154.00" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_bco}</text>
+<text x="174.00" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.35" font-weight="700" fill="#111827">{tot_b_occ}</text>
+<text x="192.00" y="{t1_foot_ty:.2}" text-anchor="middle" font-size="2.2" font-weight="700" fill="#111827">-</text>
+{t1_lines}
+
+<!-- Table 2 Header -->
+<text x="10.00" y="{t2_title_y:.2}" font-size="2.65" font-weight="700" fill="#111827">TABEL 2: KUNJUNGAN WISATAWAN BERDASARKAN NEGARA / DAERAH ASAL (TOP 10 FORM 1)</text>
+<rect x="10.00" y="{t2_top:.2}" width="190.00" height="{t2_head_h:.2}" fill="#f3f4f6" stroke="#d1d5db" stroke-width="0.25"/>
+<line x1="22.00" y1="{t2_r2_y:.2}" x2="200.00" y2="{t2_r2_y:.2}" stroke="#d1d5db" stroke-width="0.22"/>
+<text x="16.00" y="{t2_r1_mid_ty:.2}" text-anchor="middle" font-size="2.2" font-weight="700" fill="#111827">No.</text>
+<text x="66.50" y="{t2_r1_ty:.2}" text-anchor="middle" font-size="2.2" font-weight="700" fill="#111827">Mancanegara</text>
+<text x="155.50" y="{t2_r1_ty:.2}" text-anchor="middle" font-size="2.2" font-weight="700" fill="#111827">Nusantara</text>
+
+<text x="24.20" y="{t2_r2_ty:.2}" font-size="2.1" font-weight="700" fill="#374151">Negara Asal</text>
+<text x="109.00" y="{t2_r2_ty:.2}" text-anchor="end" font-size="2.1" font-weight="700" fill="#374151">Jumlah (Orang)</text>
+<text x="113.20" y="{t2_r2_ty:.2}" font-size="2.1" font-weight="700" fill="#374151">Daerah Asal</text>
+<text x="198.00" y="{t2_r2_ty:.2}" text-anchor="end" font-size="2.1" font-weight="700" fill="#374151">Jumlah (Orang)</text>
+
+{t2_rows_svg}
+{t2_lines}
+<text x="10.00" y="{origins_note_y:.2}" font-size="2.05" fill="#4b5563">{origins_note}</text>
+
+<!-- Average Stay Section -->
+<rect x="10.00" y="{stay_box_y:.2}" width="190.00" height="14.50" rx="1.0" fill="#f9fafb" stroke="#d1d5db" stroke-width="0.28"/>
+<text x="14.00" y="{stay_lbl_y:.2}" font-size="2.05" font-weight="700" fill="#6b7280">RATA-RATA TINGGAL (MALAM)</text>
+<text x="14.00" y="{stay_val_y:.2}" font-size="3.4" font-weight="700" fill="#111827">{avg_stay}</text>
+{chk_stay_1}
+{chk_stay_2}
+{chk_stay_3}
+
+<!-- Signature & Footer -->
+<text x="162.00" y="{sig_date_y:.2}" text-anchor="middle" font-size="2.3" fill="#111827">Lombok Tengah, {days_in_month} {month_title} {year}</text>
+<text x="162.00" y="{sig_role_y:.2}" text-anchor="middle" font-size="2.3" font-weight="700" fill="#111827">Pimpinan / Pengelola Akomodasi</text>
+<text x="162.00" y="{sig_name_y:.2}" text-anchor="middle" font-size="2.4" font-weight="700" fill="#111827">( {signer} )</text>
+<line x1="134.00" y1="{sig_line_y:.2}" x2="190.00" y2="{sig_line_y:.2}" stroke="#9ca3af" stroke-width="0.28"/>
+
+<text x="10.00" y="286.00" font-size="2.0" fill="#6b7280">Dokumen Form 1 Dinas Pariwisata Kabupaten Lombok Tengah • Anda ERP</text>
+</svg>"##,
+        acc_name = escape_xml(&truncate_with_ellipsis(acc_name, 42)),
+        month_name = escape_xml(&report.month_name),
+        year = report.year,
+        room_capacity = report.room_capacity,
+        occ_pct = escape_xml(&occ_pct),
+        chk_bintang = chk_bintang,
+        chk_non_bintang = chk_non_bintang,
+        chk_homestay = chk_homestay,
+        total_res = report.total_reservations,
+        total_guests = report.total_guests,
+        dom_guests = report.domestic_guests,
+        intl_guests = report.foreign_guests,
+        total_rn = report.total_room_nights,
+        tot_vac = tot.room_vacant,
+        total_bn = report.total_bed_nights,
+        tot_bco = tot.bed_check_out,
+        days_in_month = report.days_in_month,
+        t1_top = t1_top,
+        t1_head_h = t1_h1 + t1_h2,
+        t1_r2_y = t1_top + t1_h1,
+        t1_r1_ty = t1_top + 3.65,
+        t1_r1_mid_ty = t1_top + 6.3,
+        t1_r2_ty = t1_top + t1_h1 + 3.65,
+        t1_rows_svg = t1_rows_svg,
+        t1_foot_y = t1_foot_y,
+        t1_foot_h = t1_foot_h,
+        t1_foot_ty = t1_foot_ty,
+        tot_d_ci = tot.domestic_check_in,
+        tot_d_co = tot.domestic_check_out,
+        tot_f_ci = tot.foreign_check_in,
+        tot_f_co = tot.foreign_check_out,
+        tot_r_occ = tot.room_occupied,
+        tot_b_occ = tot.bed_occupied,
+        t1_lines = t1_lines,
+        t2_title_y = t1_bottom + 7.1,
+        t2_top = t2_top,
+        t2_head_h = t2_h1 + t2_h2,
+        t2_r2_y = t2_top + t2_h1,
+        t2_r1_ty = t2_top + 3.65,
+        t2_r1_mid_ty = t2_top + 6.3,
+        t2_r2_ty = t2_top + t2_h1 + 3.65,
+        t2_rows_svg = t2_rows_svg,
+        t2_lines = t2_lines,
+        origins_note_y = origins_note_y,
+        origins_note = escape_xml(&origins_note),
+        stay_box_y = stay_box_y,
+        stay_lbl_y = stay_box_y + 4.8,
+        stay_val_y = stay_box_y + 10.6,
+        avg_stay = escape_xml(&avg_stay),
+        chk_stay_1 = chk_stay_1,
+        chk_stay_2 = chk_stay_2,
+        chk_stay_3 = chk_stay_3,
+        sig_date_y = sig_y,
+        sig_role_y = sig_y + 4.2,
+        sig_name_y = sig_y + 21.5,
+        sig_line_y = sig_y + 23.2,
+        month_title = escape_xml(&month_title),
+        signer = escape_xml(signer),
+    )
+}
+
+/// Converts the A4 Portrait Form 1 tourism report SVG into a vector PDF buffer.
+pub fn render_tourism_report_pdf_bytes(
+    report: &TourismFormReport,
+    sign_name: &str,
+) -> Result<Vec<u8>, String> {
+    let svg = render_tourism_report_svg(report, sign_name);
+    let tree = parse_tax_report_tree(&svg)?;
+    svg2pdf::to_pdf(
+        &tree,
+        svg2pdf::ConversionOptions::default(),
+        svg2pdf::PageOptions { dpi: 96.0 },
+    )
+    .map_err(|e| format!("Gagal menghasilkan berkas PDF Form 1: {}", e))
+}
+
+/// Writes an A4 Portrait vector PDF Form 1 tourism report to `dest_path`.
+pub fn export_tourism_report_pdf(
+    report: &TourismFormReport,
+    sign_name: &str,
+    dest_path: &Path,
+) -> Result<(), String> {
+    let bytes = render_tourism_report_pdf_bytes(report, sign_name)?;
+    fs::write(dest_path, bytes)
+        .map_err(|e| format!("Gagal menyimpan berkas PDF Form 1: {}", e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         is_domestic_origin, normalize_origin_label, render_tax_report_pdf_bytes,
-        render_tax_report_svg, DailyRecapItem, TaxRecapReport,
+        render_tax_report_svg, render_tourism_report_pdf_bytes, render_tourism_report_svg,
+        DailyRecapItem, TaxRecapReport, TourismFormReport, TourismOriginItem, TourismWeeklyRow,
     };
 
     fn sample_report(days: u32, with_revenue: bool) -> TaxRecapReport {
@@ -1338,5 +1765,156 @@ mod tests {
         assert_eq!(normalize_origin_label("Puerto Riko", false), "Puerto Riko");
         assert_eq!(normalize_origin_label("AUSTRALIA", false), "Australia");
         assert_eq!(normalize_origin_label("mataram", true), "Mataram");
+    }
+
+    #[test]
+    fn test_render_tourism_report_svg_and_pdf() {
+        let weekly_rows = vec![
+            TourismWeeklyRow {
+                week_number: 1,
+                label: "Minggu 1 (1-7)".to_string(),
+                days_count: 7,
+                domestic_check_in: 4,
+                domestic_check_out: 2,
+                foreign_check_in: 12,
+                foreign_check_out: 8,
+                room_occupied: 40,
+                room_vacant: 58,
+                bed_check_out: 10,
+                bed_occupied: 62,
+            },
+            TourismWeeklyRow {
+                week_number: 2,
+                label: "Minggu 2 (8-14)".to_string(),
+                days_count: 7,
+                domestic_check_in: 2,
+                domestic_check_out: 3,
+                foreign_check_in: 10,
+                foreign_check_out: 11,
+                room_occupied: 35,
+                room_vacant: 63,
+                bed_check_out: 14,
+                bed_occupied: 50,
+            },
+            TourismWeeklyRow {
+                week_number: 3,
+                label: "Minggu 3 (15-21)".to_string(),
+                days_count: 7,
+                domestic_check_in: 0,
+                domestic_check_out: 0,
+                foreign_check_in: 6,
+                foreign_check_out: 5,
+                room_occupied: 20,
+                room_vacant: 78,
+                bed_check_out: 5,
+                bed_occupied: 30,
+            },
+            TourismWeeklyRow {
+                week_number: 4,
+                label: "Minggu 4 (22-31)".to_string(),
+                days_count: 10,
+                domestic_check_in: 1,
+                domestic_check_out: 2,
+                foreign_check_in: 8,
+                foreign_check_out: 9,
+                room_occupied: 30,
+                room_vacant: 110,
+                bed_check_out: 11,
+                bed_occupied: 45,
+            },
+        ];
+        let weekly_total = TourismWeeklyRow {
+            week_number: 0,
+            label: "TOTAL".to_string(),
+            days_count: 31,
+            domestic_check_in: 7,
+            domestic_check_out: 7,
+            foreign_check_in: 36,
+            foreign_check_out: 33,
+            room_occupied: 125,
+            room_vacant: 309,
+            bed_check_out: 40,
+            bed_occupied: 187,
+        };
+        let foreign_origins: Vec<TourismOriginItem> = (1..=12)
+            .map(|i| TourismOriginItem {
+                rank: i,
+                origin_name: format!("Negara <{}> & Co", i),
+                guest_count: (20 - i) as i64,
+                reservation_count: 2,
+            })
+            .collect();
+        let domestic_origins = vec![TourismOriginItem {
+            rank: 1,
+            origin_name: "Jakarta".to_string(),
+            guest_count: 7,
+            reservation_count: 3,
+        }];
+
+        let report_filled = TourismFormReport {
+            unit: "Bungalows".to_string(),
+            accommodation_name: "ANDA BUNGALOWS & <TEST>".to_string(),
+            accommodation_type: "Homestay".to_string(),
+            room_capacity: 14,
+            month: "2026-08".to_string(),
+            month_name: "AGUSTUS".to_string(),
+            year: 2026,
+            days_in_month: 31,
+            total_reservations: 18,
+            total_guests: 43,
+            domestic_guests: 7,
+            foreign_guests: 36,
+            total_room_nights: 125,
+            total_bed_nights: 187,
+            occupancy_rate_pct: 28.8,
+            avg_stay_nights: 2.75,
+            stay_category: "3 MALAM".to_string(),
+            weekly_rows,
+            weekly_total: weekly_total.clone(),
+            foreign_origins,
+            domestic_origins,
+        };
+
+        let svg_filled = render_tourism_report_svg(&report_filled, "Agus Sumardi");
+        assert!(svg_filled.contains("width=\"210mm\" height=\"297mm\""));
+        assert!(svg_filled.contains("ANDA BUNGALOWS &amp; &lt;TEST&gt;"));
+        assert!(svg_filled.contains("Negara &lt;1&gt; &amp; Co"));
+        assert!(svg_filled.contains("10 besar sesuai blanko Form 1"));
+        assert!(svg_filled.contains("( Agus Sumardi )"));
+        assert!(svg_filled.contains("Lombok Tengah, 31 Agustus 2026"));
+
+        let pdf_filled = render_tourism_report_pdf_bytes(&report_filled, "Agus Sumardi")
+            .expect("Tourism Form 1 PDF rendering should succeed");
+        assert!(pdf_filled.starts_with(b"%PDF-"));
+        assert!(pdf_filled.len() > 2_000);
+
+        let report_empty = TourismFormReport {
+            unit: "Bungalows".to_string(),
+            accommodation_name: "".to_string(),
+            accommodation_type: "Hotel Non Bintang".to_string(),
+            room_capacity: 14,
+            month: "2026-02".to_string(),
+            month_name: "FEBRUARI".to_string(),
+            year: 2026,
+            days_in_month: 28,
+            total_reservations: 0,
+            total_guests: 0,
+            domestic_guests: 0,
+            foreign_guests: 0,
+            total_room_nights: 0,
+            total_bed_nights: 0,
+            occupancy_rate_pct: 0.0,
+            avg_stay_nights: 0.0,
+            stay_category: "BELUM ADA DATA".to_string(),
+            weekly_rows: vec![],
+            weekly_total,
+            foreign_origins: vec![],
+            domestic_origins: vec![],
+        };
+        let svg_empty = render_tourism_report_svg(&report_empty, "   ");
+        assert!(svg_empty.contains("( Pimpinan / Pengelola )"));
+        let pdf_empty = render_tourism_report_pdf_bytes(&report_empty, "   ")
+            .expect("Empty Tourism Form 1 PDF rendering should succeed");
+        assert!(pdf_empty.starts_with(b"%PDF-"));
     }
 }

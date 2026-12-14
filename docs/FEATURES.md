@@ -151,8 +151,9 @@ Daftar seluruh fitur aplikasi beserta kegunaan, aturan kerja, berkas yang mengim
   3. Menghitung `Occupied` dan `Vacant` kamar dalam satuan *room-night* serta `Check Out (Bed)` dan `Occupied (Bed)` tempat tidur dalam satuan *bed-night* berdasarkan rentang hari menginap aktif (`check_in_date <= tanggal < check_out_date`).
   4. Mengagregasi kunjungan wisatawan per negara/daerah asal yang diurutkan dari jumlah tamu terbanyak (menampilkan 10 baris sesuai blanko cetak beserta daftar lengkap bila melebihi 10 asal).
   5. Menghitung rata-rata lama tinggal (malam) beserta kategori indikator `1-2 MALAM`, `3 MALAM`, atau `> 3 MALAM`.
+  6. Menyediakan ekspor PDF vektor A4 Portrait (`210 x 297 mm`) langsung melalui tombol **Simpan PDF** (`#btn-export-tourism-pdf`) dengan isi identitas akomodasi, 4 kartu ringkasan, tabel mingguan, Top 10 negara/daerah asal, indikator lama tinggal, dan blok tanda tangan pengelola.
 * **Berkas Terkait:**
-  * Backend: `src-tauri/src/tax_report.rs` (`generate_tourism_report()`, `is_domestic_origin()`, `normalize_origin_label()`), `src-tauri/src/excel.rs` (`generate_import_template()`), `src-tauri/src/commands.rs` (`get_tourism_report()`)
+  * Backend: `src-tauri/src/tax_report.rs` (`generate_tourism_report()`, `render_tourism_report_svg()`, `export_tourism_report_pdf()`, `is_domestic_origin()`, `normalize_origin_label()`), `src-tauri/src/excel.rs` (`generate_import_template()`), `src-tauri/src/commands.rs` (`get_tourism_report()`, `export_tourism_report_pdf()`)
   * Frontend: `src/app.js` (`initTourismModule()`, `loadTourismData()`), `src/index.html` (`#view-tourism`)
 * **Pengaturan:** Jumlah kamar (`anda_erp_room_capacity`, default `14`) dan jenis akomodasi (`anda_erp_acc_type`, default `Hotel Non Bintang`).
 

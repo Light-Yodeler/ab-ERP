@@ -303,7 +303,7 @@ pub fn render_invoice_svg(data: &InvoiceRenderData) -> String {
 
     let status_badge = match data.status.as_str() {
         "paid" => Some(("PAID", "#DCFCE7", "#16A34A", "#166534")),
-        "dp" => Some(("DP", "#DBEAFE", "#2563EB", "#1E40AF")),
+        "dp" => Some(("DP", "#F3F4F6", "#6B7280", "#111827")),
         "void" => Some(("VOID", "#FEE2E2", "#DC2626", "#991B1B")),
         _ => None,
     };
@@ -526,7 +526,7 @@ pub fn render_invoice_svg(data: &InvoiceRenderData) -> String {
     if data.down_payment > 0.0 {
         svg_body.push_str(&format!(
             "<text x=\"{sum_label_x:.2}\" y=\"{sum_y:.2}\" font-family=\"'Roboto', sans-serif\" font-weight=\"400\" font-size=\"{sum_fs:.3}\" fill=\"#4B5563\">Down Payment</text>\
-<text x=\"{col_total_rx:.2}\" y=\"{sum_y:.2}\" text-anchor=\"end\" font-family=\"'Roboto', sans-serif\" font-weight=\"400\" font-size=\"{sum_fs:.3}\" fill=\"#1E40AF\">-Rp {dp}</text>",
+<text x=\"{col_total_rx:.2}\" y=\"{sum_y:.2}\" text-anchor=\"end\" font-family=\"'Roboto', sans-serif\" font-weight=\"400\" font-size=\"{sum_fs:.3}\" fill=\"#374151\">-Rp {dp}</text>",
             dp = escape_xml(&format_idr(data.down_payment)),
         ));
         sum_y += sum_step;

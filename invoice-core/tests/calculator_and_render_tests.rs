@@ -291,6 +291,22 @@ fn test_settlement_vs_dp_calculation_and_svg_labels() {
     assert!(svg_split.contains("Down Payment"));
     assert!(svg_split.contains("Settlement"));
 
+    // 2b. DP badge & Down Payment amount use uniform neutral typography colors (no blue accent)
+    let mut p_dp = p_split;
+    p_dp.settlement_amount = 0.0;
+    p_dp.status = Some("dp".to_string());
+    let svg_dp = render_invoice_svg(&InvoiceRenderData::from_preview_input_with_assets(
+        &p_dp,
+        &HashMap::new(),
+        default_logo_data_uri(),
+        None,
+    ));
+    assert!(!svg_dp.contains("#1E40AF"));
+    assert!(!svg_dp.contains("#2563EB"));
+    assert!(!svg_dp.contains("#DBEAFE"));
+    assert!(svg_dp.contains("fill=\"#111827\">DP</text>"));
+    assert!(svg_dp.contains("fill=\"#374151\">-Rp 400.000</text>"));
+
     // 3. Reject negative settlement or DP + settlement > total
     let mut neg_settlement = direct_paid.clone();
     neg_settlement.settlement_amount = -1.0;

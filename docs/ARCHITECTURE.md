@@ -51,6 +51,7 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | `get_available_months` | `{ unit? }` | `Vec<String>` | Mengambil daftar periode bulan yang memiliki transaksi atau data reservasi kamar |
 | `get_tax_recap` | `{ unit, month }` | `TaxRecapReport` | Mengambil data rekapitulasi kalender harian bulanan |
 | `get_tourism_report` | `{ unit, month, roomCapacity? }` | `TourismFormReport` | Menghasilkan statistik Form 1 Dinas Pariwisata (4 minggu, occupied/vacant, negara/daerah asal, rata-rata lama tinggal) |
+| `export_tourism_report_pdf` | `{ unit, month, roomCapacity?, accommodationType? }` | `String` | Mengekspor laporan Form 1 Pendataan Wisatawan PDF vektor A4 Portrait via dialog simpan berkas |
 | `print_report` | `{ title? }` | `()` | Membuka dialog pencetakan sistem A4 Landscape macOS secara aman dan menyinkronkan judul |
 | `render_tax_report_svg` | `{ unit, month, includeSignatures }` | `String` | Menghasilkan SVG kanonik A4 Landscape laporan pendapatan & pajak Bapenda |
 | `export_tax_report_pdf` | `{ unit, month, includeSignatures }` | `String` | Mengekspor laporan pendapatan PDF vektor A4 Landscape via dialog simpan berkas |
@@ -218,7 +219,7 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
     full_name TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'staff',
-    pin_salt TEXT NOT NULL,
+    salt TEXT NOT NULL,
     pin_hash TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     last_login TEXT

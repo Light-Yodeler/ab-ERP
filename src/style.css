@@ -3077,7 +3077,27 @@ dialog.cert-catalog-dialog::backdrop {
 }
 
 .inv-holds-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 6px;
+}
+
+.inv-holds-dialog-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inv-holds-empty {
+  padding: 16px 12px;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
 }
 
 .inv-holds-list {

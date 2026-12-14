@@ -781,6 +781,55 @@ pub fn export_tax_report_pdf(
 }
 
 #[tauri::command]
+pub fn export_tourism_report_pdf(
+    state: State<'_, AppState>,
+    unit: String,
+    month: String,
+    room_capacity: Option<i64>,
+    accommodation_type: Option<String>,
+) -> Result<String, String> {
+    require_authenticated(&state)?;
+    let (mut report, sign_name) = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let rep = generate_tourism_report(&conn, &unit, &month, room_capacity.unwrap_or(14))?;
+        let settings = db::get_settings(&conn).map_err(|e| e.to_string())?;
+        let signer = settings
+            .get("signName")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Pimpinan / Pengelola".to_string());
+        (rep, signer)
+    };
+
+    if let Some(acc) = accommodation_type.as_deref().map(str::trim) {
+        if matches!(acc, "Hotel Bintang" | "Hotel Non Bintang" | "Homestay") {
+            report.accommodation_type = acc.to_string();
+        }
+    }
+
+    let default_name = format!(
+        "Form1_Wisatawan_{}_{}.pdf",
+        sanitize_filename_segment(&report.unit),
+        sanitize_filename_segment(&report.month)
+    );
+
+    let dialog = rfd::FileDialog::new()
+        .add_filter("PDF Document (*.pdf)", &["pdf"])
+        .set_file_name(&default_name)
+        .save_file();
+
+    let Some(target_path) = dialog else {
+        return Ok("Ekspor dibatalkan oleh pengguna.".to_string());
+    };
+
+    crate::tax_report::export_tourism_report_pdf(&report, &sign_name, &target_path)?;
+    Ok(format!(
+        "Laporan Form 1 PDF berhasil disimpan ke: {}",
+        target_path.display()
+    ))
+}
+
+#[tauri::command]
 pub fn print_certificate(window: tauri::WebviewWindow, title: Option<String>) -> Result<(), String> {
     run_print_with_margins(window, title, 0.0f64, true)
 }
