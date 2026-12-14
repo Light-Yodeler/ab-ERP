@@ -19,6 +19,7 @@ export default defineConfig(async () => {
           bindings: {
             TEST_MIGRATIONS: migrations,
             JWT_SECRET: "test-jwt-secret-for-vitest",
+            ALLOW_DEFAULT_SEED: "true",
           },
         },
       }),

@@ -1,4 +1,4 @@
-use excel_subset_lib::auth::{authenticate, hash_pin, verify_pin};
+use excel_subset_lib::auth::{authenticate, hash_pin, update_user_pin, verify_pin};
 use excel_subset_lib::db::{
     add_transaction, backup_database, clean_duplicate_transactions, delete_period_transactions,
     delete_transaction, get_available_months, get_paginated_transactions, get_settings, get_units,
@@ -759,6 +759,47 @@ fn test_flexible_date_inputs_and_update_transaction_syncs_reservation_dates() {
     assert_eq!(u_ci, "2026-08-10");
     assert_eq!(u_co, "2026-08-13");
     assert_eq!(u_nights, 3);
+
+    let _ = fs::remove_file(&temp_db);
+}
+
+#[test]
+fn test_local_auth_uniform_error_and_rate_limit_lockout() {
+    let temp_db = std::env::temp_dir().join("test_anda_erp_auth_throttle.sqlite");
+    if temp_db.exists() {
+        let _ = fs::remove_file(&temp_db);
+    }
+
+    let conn = init_db(&temp_db).expect("Failed to initialize database");
+
+    // 1. Unknown user and wrong PIN return identical error text (no username enumeration)
+    let err_missing = authenticate(&conn, "nobody_user", "1234")
+        .expect_err("unknown user must fail");
+    let err_wrong_pin = authenticate(&conn, "staff", "0000")
+        .expect_err("wrong pin must fail");
+    assert_eq!(err_missing, err_wrong_pin);
+
+    // 2. 4 failures + valid login succeeds and resets failed counter + marks default PIN
+    for _ in 0..3 {
+        let _ = authenticate(&conn, "staff", "9999").unwrap_err();
+    }
+    let profile_default = authenticate(&conn, "STAFF", "1234")
+        .expect("4th valid attempt after 4 prior fails (including earlier 0000) should succeed");
+    assert!(profile_default.using_default_pin);
+
+    // 3. After rotating away from default PIN, using_default_pin becomes false
+    update_user_pin(&conn, profile_default.id, Some("1234"), "7788", false)
+        .expect("PIN update must succeed");
+    let profile_rotated = authenticate(&conn, "staff", "7788").unwrap();
+    assert!(!profile_rotated.using_default_pin);
+
+    // 4. 5 consecutive failed attempts lock out subsequent valid login
+    for _ in 0..5 {
+        let _ = authenticate(&conn, "staff", "1111").unwrap_err();
+    }
+    let err_locked = authenticate(&conn, "staff", "7788")
+        .expect_err("6th attempt after 5 failures must be locked out even with valid PIN");
+    assert!(err_locked.contains("Terlalu banyak percobaan login gagal"));
 
     let _ = fs::remove_file(&temp_db);
 }

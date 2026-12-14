@@ -2,6 +2,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 export interface Env extends Cloudflare.Env {
   JWT_SECRET: string;
+  ALLOW_DEFAULT_SEED?: string;
 }
 
 export interface CloudUserProfile {

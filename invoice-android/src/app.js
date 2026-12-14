@@ -819,6 +819,7 @@
     }
     $('settings-server-url').textContent = state.serverUrl || '-';
     $('admin-settings-section')?.classList.toggle('hidden', !isAdmin);
+    $('bank-account-form')?.classList.toggle('hidden', !isAdmin);
   }
 
   function clearSessionAndDomState() {
@@ -2025,10 +2026,15 @@
     const listEl = $('bank-accounts-list');
     if (!stateBox || !listEl) return;
 
+    const isAdmin = state.user?.role === 'admin';
+    $('bank-account-form')?.classList.toggle('hidden', !isAdmin);
+
     if (!state.banks.length) {
       listEl.innerHTML = '';
       stateBox.className = 'state-box';
-      stateBox.textContent = 'Belum ada rekening bank tersimpan. Tambahkan rekening melalui formulir di atas.';
+      stateBox.textContent = isAdmin
+        ? 'Belum ada rekening bank tersimpan. Tambahkan rekening melalui formulir di atas.'
+        : 'Belum ada rekening bank tersimpan.';
       stateBox.classList.remove('hidden');
       return;
     }
@@ -2043,11 +2049,12 @@
           </div>
           <div class="list-card-sub">${escapeHtml(b.account_name)}</div>
           <div class="font-mono"><strong>${escapeHtml(b.account_number)}</strong></div>
+          ${isAdmin ? `
           <div class="btn-row">
             ${!b.is_default ? `<button type="button" class="btn btn-secondary btn-sm" data-bank-action="default" data-id="${escapeHtml(b.id)}">Jadikan Utama</button>` : ''}
             <button type="button" class="btn btn-secondary btn-sm" data-bank-action="edit" data-id="${escapeHtml(b.id)}">Edit</button>
             <button type="button" class="btn btn-danger btn-sm" data-bank-action="delete" data-id="${escapeHtml(b.id)}">Hapus</button>
-          </div>
+          </div>` : ''}
         </article>
       `)
       .join('');

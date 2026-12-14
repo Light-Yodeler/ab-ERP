@@ -78,7 +78,7 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | `update_settings` | `{ settings }` | `()` | Memperbarui profil usaha dan tarif pajak |
 | `get_storage_info` | `{}` | `StorageInfo` | Mengambil statistik ukuran basis data dan arsip berkas |
 | `backup_database_dialog` | `{}` | `String` | Membuka dialog penyimpanan salinan cadangan `.sqlite` |
-| `restore_database_dialog` | `{}` | `String` | Memulihkan basis data dari berkas cadangan pengguna |
+| `restore_database_dialog` | `{}` | `String` | Memulihkan basis data dari berkas cadangan pengguna (Admin), otomatis mengosongkan sesi lokal & Cloud |
 | `get_units` | `{}` | `Vec<UnitRow>` | Mengambil daftar unit usaha aktif |
 | `add_unit` | `{ code, name, defaultNpwpd?, defaultAddress? }` | `i64` | Menambah unit usaha baru |
 | `update_unit` | `{ id, name, defaultNpwpd?, defaultAddress?, isActive }` | `()` | Memperbarui data unit usaha |
@@ -146,9 +146,9 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | Kelompok Endpoint | Rute Utama | Autentikasi / Peran | Kegunaan |
 | :--- | :--- | :--- | :--- |
 | **Kesehatan** | `GET /api/health` | Publik | Memeriksa koneksi `DB` D1 dan mengembalikan versi layanan `anda-invoice-cloud` |
-| **Autentikasi & Akun** | `POST /api/auth/login`, `GET /api/auth/me`, `PUT /api/auth/change-pin`, `GET/POST /api/auth/users`, `DELETE /api/auth/users/:id` | Token Bearer HMAC-SHA256 (`users` CRUD khusus `admin`) | Login PBKDF2-HMAC-SHA512, validasi `token_version`, ganti PIN, dan kelola akun Cloud |
+| **Autentikasi & Akun** | `POST /api/auth/login`, `GET /api/auth/me`, `PUT /api/auth/change-pin`, `GET/POST /api/auth/users`, `DELETE /api/auth/users/:id` | Token Bearer HMAC-SHA256 (`users` CRUD khusus `admin`; auto-seed butuh `ALLOW_DEFAULT_SEED="true"`) | Login PBKDF2-HMAC-SHA512, validasi `token_version`, ganti PIN, dan kelola akun Cloud |
 | **Invoice** | `GET/POST /api/invoices`, `GET /api/invoices/years`, `GET /api/invoices/next-no`, `GET/PUT/DELETE /api/invoices/:id`, `PATCH /api/invoices/:id/status` | Bearer (`PATCH status` & `DELETE` khusus `admin`) | CRUD invoice Kamar/Resto, filter/paginasi, dan penomoran atomik `invoice_sequences` |
-| **Hold, Katalog & Bank** | `GET/POST/PUT/DELETE /api/holds`, `GET/POST/DELETE /api/catalog`, `GET/POST/DELETE /api/banks` | Bearer | Antrean Hold, katalog item Kamar/Resto, dan daftar rekening bank |
+| **Hold, Katalog & Bank** | `GET/POST/PUT/DELETE /api/holds`, `GET/POST/DELETE /api/catalog`, `GET/POST/DELETE /api/banks` | Bearer (`POST`/`DELETE /api/banks` khusus `admin`) | Antrean Hold, katalog item Kamar/Resto, dan daftar rekening bank |
 | **Pengaturan & Aset** | `GET/PUT /api/settings`, `PUT/DELETE /api/settings/assets/:kind` | Bearer (`PUT`/`DELETE` khusus `admin`) | Profil usaha & default invoice Cloud, serta aset base64 PNG/JPEG <= 512.000 byte di `invoice_assets` |
 | **Migrasi** | `POST /api/migration/import` | Bearer + `admin` | Impor batch idempoten dari desktop Anda ERP ke 9 tabel D1 |
 
@@ -223,6 +223,17 @@ CREATE TABLE IF NOT EXISTS users (
     pin_hash TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
     last_login TEXT
+);
+```
+
+### Tabel `login_attempts`
+Menyimpan penghitung kegagalan dan batas kunci (*lockout*) percobaan login PIN per pengguna (maksimal 5 percobaan gagal per 900 detik, kunci 900 detik).
+```sql
+CREATE TABLE IF NOT EXISTS login_attempts (
+    scope_key TEXT PRIMARY KEY,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    first_failed_at INTEGER NOT NULL,
+    locked_until INTEGER NOT NULL DEFAULT 0
 );
 ```
 

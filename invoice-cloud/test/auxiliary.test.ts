@@ -328,15 +328,32 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
     expect(remaining).toHaveLength(1);
   });
 
-  it("supports bank accounts CRUD, boolean is_default serialization, and atomic default switching", async () => {
+  it("supports bank accounts CRUD, boolean is_default serialization, and atomic default switching, restricted to admin for mutations", async () => {
     const staffToken = await loginAs("staff", "1234");
+    const adminToken = await loginAs("admin", "123456");
 
-    // First bank automatically becomes default even if is_default=false
-    const bank1Res = await SELF.fetch("https://example.com/api/banks", {
+    // First bank automatically becomes default even if is_default=false (Admin only)
+    const staffCreateRes = await SELF.fetch("https://example.com/api/banks", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${staffToken}`,
+      },
+      body: JSON.stringify({
+        id: null,
+        bank_name: "Bank Staff Illegal",
+        account_name: "Unauthorized",
+        account_number: "999-000",
+        is_default: true,
+      }),
+    });
+    expect(staffCreateRes.status).toBe(403);
+
+    const bank1Res = await SELF.fetch("https://example.com/api/banks", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
         id: null,
@@ -356,7 +373,7 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${staffToken}`,
+        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
         id: null,
@@ -370,6 +387,7 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
     const bank2 = (await bank2Res.json()) as BankAccountRow;
     expect(bank2.is_default).toBe(true);
 
+    // Staff can still read bank accounts list
     const listRes = await SELF.fetch("https://example.com/api/banks", {
       headers: { Authorization: `Bearer ${staffToken}` },
     });
@@ -386,7 +404,7 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${staffToken}`,
+        Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
         id: null,
@@ -401,12 +419,31 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
     expect(upsertedBank2.id).toBe(bank2.id);
     expect(upsertedBank2.account_name).toBe("CV Anda Hospitality");
 
-    // Deleting default bank promotes remaining bank
-    const delRes = await SELF.fetch(
+    // Staff cannot delete bank accounts or alter settings bank fields
+    const staffDelRes = await SELF.fetch(
       `https://example.com/api/banks/${bank2.id}`,
       {
         method: "DELETE",
         headers: { Authorization: `Bearer ${staffToken}` },
+      }
+    );
+    expect(staffDelRes.status).toBe(403);
+
+    const settingsAfterStaffAttempt = (await (
+      await SELF.fetch("https://example.com/api/settings", {
+        headers: { Authorization: `Bearer ${staffToken}` },
+      })
+    ).json()) as CloudSettingsResponse;
+    expect(settingsAfterStaffAttempt.bank_name).toBe("bank mandiri");
+    expect(settingsAfterStaffAttempt.bank_account_name).toBe("CV Anda Hospitality");
+    expect(settingsAfterStaffAttempt.bank_account_number).toBe("161-00-9999");
+
+    // Deleting default bank promotes remaining bank (Admin only)
+    const delRes = await SELF.fetch(
+      `https://example.com/api/banks/${bank2.id}`,
+      {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${adminToken}` },
       }
     );
     expect(delRes.status).toBe(200);
@@ -773,12 +810,14 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
     const catRows = (await listCat.json()) as CatalogItemRow[];
     expect(catRows).toHaveLength(1);
 
+    const adminToken = await loginAs("admin", "123456");
+
     const [b1, b2] = await Promise.all([
       SELF.fetch("https://example.com/api/banks", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${staffToken}`,
+          Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
           id: null,
@@ -792,7 +831,7 @@ describe("auxiliary routes: holds, catalog, banks, settings & assets", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${staffToken}`,
+          Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
           id: null,

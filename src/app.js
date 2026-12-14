@@ -736,6 +736,76 @@
     theme: localStorage.getItem('anda_erp_theme') || 'light',
   };
 
+  let resetImportSelectionHook = () => {};
+
+  function resetOptimizerSessionState() {
+    state.optFilePath = null;
+    state.optAnalysis = null;
+    state.optResult = null;
+    state.optSeenSignatures = [];
+    document.getElementById('optimizer-file-info')?.classList.add('hidden');
+    document.getElementById('optimizer-dropzone')?.classList.remove('hidden');
+    [
+      'optimizer-file-name',
+      'opt-meta-sheet',
+      'opt-meta-range',
+      'opt-meta-count',
+      'opt-meta-total',
+    ].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '-';
+    });
+    const optTarget = document.getElementById('opt-input-target');
+    if (optTarget) optTarget.value = '';
+    const optTbody = document.getElementById('opt-preview-body');
+    if (optTbody) optTbody.innerHTML = '';
+    const optWarn = document.getElementById('opt-conflict-warning');
+    if (optWarn) {
+      optWarn.classList.add('hidden');
+      optWarn.textContent = '';
+    }
+    document.getElementById('btn-regenerate')?.classList.add('hidden');
+    const btnExport = document.getElementById('btn-export-excel');
+    if (btnExport) btnExport.disabled = true;
+  }
+
+  function resetCoreSessionState() {
+    resetImportSelectionHook();
+    resetOptimizerSessionState();
+
+    state.activeUnit = 'Bungalows';
+    state.activeTab = 'recap';
+    state.recapMonth = '';
+    state.availableMonths = [];
+    state.currentRecap = null;
+    state.ledgerPage = 1;
+    state.ledgerMonth = 'all';
+    state.ledgerSearch = '';
+    state.ledgerMode = 'summary';
+    state.ledgerReservations = [];
+    state.tourismMonth = '';
+
+    [
+      'settings-users-body',
+      'recap-table-body',
+      'recap-table-foot',
+      'ledger-table-body',
+      'import-logs-body',
+      'tourism-weekly-body',
+      'tourism-weekly-foot',
+      'tourism-origins-body',
+      'tourism-all-foreign-body',
+      'tourism-all-domestic-body',
+    ].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = '';
+    });
+
+    document.getElementById('box-add-user')?.classList.add('hidden');
+    document.querySelectorAll('dialog[open]').forEach((dlg) => dlg.close());
+    switchTab('recap');
+  }
+
   // HTML Escape Helper
   function escapeHtml(val) {
     if (val === null || val === undefined) return '';
@@ -870,11 +940,16 @@
     const btnSaveProfile = document.getElementById('btn-save-profile-settings');
 
     if (usersTabBtn) usersTabBtn.classList.toggle('hidden', !isAdmin);
-    if (!isAdmin && usersPane && usersPane.classList.contains('active')) {
-      document.querySelectorAll('.settings-tab').forEach(t => t.classList.remove('active'));
-      document.querySelectorAll('.settings-pane').forEach(p => p.classList.remove('active'));
-      document.querySelector('.settings-tab[data-stab="profile"]')?.classList.add('active');
-      document.getElementById('stab-profile')?.classList.add('active');
+    if (!isAdmin) {
+      const usersTbody = document.getElementById('settings-users-body');
+      if (usersTbody) usersTbody.innerHTML = '';
+      document.getElementById('box-add-user')?.classList.add('hidden');
+      if (usersPane && usersPane.classList.contains('active')) {
+        document.querySelectorAll('.settings-tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.settings-pane').forEach(p => p.classList.remove('active'));
+        document.querySelector('.settings-tab[data-stab="profile"]')?.classList.add('active');
+        document.getElementById('stab-profile')?.classList.add('active');
+      }
     }
     if (btnBackup) btnBackup.classList.toggle('hidden', !isAdmin);
     if (btnRestore) btnRestore.classList.toggle('hidden', !isAdmin);
@@ -1009,6 +1084,13 @@
 
       // Initialize Main ERP views
       await initializeERP();
+      if (profile.using_default_pin) {
+        appAlert(
+          'Akun ini masih menggunakan PIN bawaan (default). Demi keamanan, segera ubah PIN Anda melalui menu Pengaturan.',
+          'Peringatan Keamanan PIN',
+          'warning'
+        );
+      }
     } catch (err) {
       if (errorBox) {
         errorBox.textContent = typeof err === 'string' ? err : (err.message || 'PIN salah.');
@@ -1019,10 +1101,11 @@
     }
   }
 
-  async function logout() {
+  async function logout(options = {}) {
+    const force = Boolean(options?.force);
     const dirtyCert = isCertFormDirty();
     const dirtyInv = isInvFormDirty();
-    if (dirtyCert || dirtyInv) {
+    if (!force && (dirtyCert || dirtyInv)) {
       if (dirtyCert) saveCertDraftToStorage();
       if (dirtyInv) saveInvDraftToStorage();
       const what = dirtyCert && dirtyInv ? 'sertifikat dan invoice' : (dirtyInv ? 'invoice' : 'sertifikat');
@@ -1037,6 +1120,7 @@
     }
     resetCertificatesSessionState();
     resetInvoicesSessionState();
+    resetCoreSessionState();
     document.title = APP_DEFAULT_TITLE;
     if (isTauri) {
       invoke('set_window_title', { title: APP_DEFAULT_TITLE }).catch(() => {});
@@ -2512,6 +2596,7 @@
       }
       if (hiddenInput) hiddenInput.value = '';
     }
+    resetImportSelectionHook = resetImportSelection;
 
     async function handleFileValidationAndPreview(filePath) {
       if (!filePath) return;
@@ -3271,9 +3356,12 @@
         if (!confirmed) return;
         try {
           const res = await invoke('restore_database_dialog');
-          appSuccess(res);
-          await refreshAvailableMonths();
-          await loadActiveView();
+          if (String(res).toLowerCase().includes('dibatalkan')) {
+            appSuccess(res);
+            return;
+          }
+          await appSuccess(`${res}\n\nDemi keamanan, sesi dikeluarkan otomatis. Silakan masuk kembali.`);
+          await logout({ force: true });
         } catch (err) {
           appError(`Pemulihan gagal: ${err}`, 'Gagal');
         }
@@ -8455,9 +8543,23 @@
       `).join('');
     };
 
+    const canManageInvBanks = () =>
+      state.invCloudStatus?.cloud_enabled
+        ? state.invCloudStatus?.cloud_user?.role === 'admin'
+        : isAdminUser();
+
+    const syncBankFormAccess = () => {
+      const formBank = document.getElementById('form-inv-cat-bank');
+      if (formBank) {
+        formBank.classList.toggle('hidden', !canManageInvBanks());
+      }
+    };
+
     const renderBanksList = () => {
       const list = document.getElementById('inv-cat-banks-list');
       if (!list) return;
+      syncBankFormAccess();
+      const canManage = canManageInvBanks();
       const banks = state.invBankAccounts || [];
       if (!banks.length) {
         list.innerHTML = '<div class="text-muted text-center p-4">Belum ada rekening bank tersimpan.</div>';
@@ -8471,10 +8573,11 @@
               ${escapeHtml(b.account_name)} · <span class="font-mono">${escapeHtml(b.account_number)}</span>
             </div>
           </div>
+          ${canManage ? `
           <div class="cert-row-actions">
             <button type="button" class="btn btn-secondary btn-sm" data-inv-cat-edit-bank="${escapeHtml(b.id)}">Edit</button>
             <button type="button" class="btn btn-danger btn-sm" data-inv-cat-del-bank="${escapeHtml(b.id)}">Hapus</button>
-          </div>
+          </div>` : '<span class="text-muted" style="font-size: 11px;">Khusus Admin</span>'}
         </div>
       `).join('');
     };
@@ -8535,6 +8638,7 @@
     });
 
     document.getElementById('inv-cat-banks-list')?.addEventListener('click', (e) => {
+      if (!canManageInvBanks()) return;
       const editBtn = e.target.closest('[data-inv-cat-edit-bank]');
       const delBtn = e.target.closest('[data-inv-cat-del-bank]');
       if (editBtn) {
@@ -8600,6 +8704,10 @@
     let invCatBankInFlight = false;
     document.getElementById('form-inv-cat-bank')?.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (!canManageInvBanks()) {
+        showDlgStatus('Perubahan rekening bank hanya dapat dilakukan oleh Administrator.', 'error');
+        return;
+      }
       if (invCatBankInFlight) return;
       const saveBtn = document.getElementById('btn-inv-cat-bank-save');
       invCatBankInFlight = true;

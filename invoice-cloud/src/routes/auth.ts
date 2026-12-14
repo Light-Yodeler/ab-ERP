@@ -5,6 +5,7 @@ import {
   hashPin,
   requireAdmin,
   requireAuth,
+  shouldAllowDefaultSeed,
   signSessionToken,
   verifyPin,
 } from "../auth";
@@ -185,7 +186,9 @@ authRoutes.post("/login", async (c) => {
   const scopes = getLoginScopes(c, username);
   await checkLoginLockout(c, c.env.DB, scopes, nowSec);
 
-  await ensureDefaultUsersSeeded(c.env.DB);
+  if (shouldAllowDefaultSeed(c.env)) {
+    await ensureDefaultUsersSeeded(c.env.DB);
+  }
 
   const row = await c.env.DB.prepare(
     "SELECT id, username, pin_hash, salt, full_name, role, token_version, created_at, last_login FROM users WHERE username = ?1"

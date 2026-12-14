@@ -233,6 +233,13 @@ pub fn init_db_with_migration(db_path: &Path, auto_migrate: bool) -> Result<Conn
             last_login DATETIME
         );
 
+        CREATE TABLE IF NOT EXISTS login_attempts (
+            scope_key TEXT PRIMARY KEY,
+            failed_count INTEGER NOT NULL DEFAULT 0,
+            first_failed_at INTEGER NOT NULL,
+            locked_until INTEGER NOT NULL DEFAULT 0
+        );
+
         CREATE TABLE IF NOT EXISTS room_reservations (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             unit TEXT NOT NULL DEFAULT 'Bungalows',

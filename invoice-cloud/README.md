@@ -101,6 +101,6 @@ Respons yang diharapkan (HTTP `200`):
 
 ## Catatan Keamanan Awal
 
-- Pada pemanggilan `POST /api/auth/login` pertama ketika tabel `users` masih kosong, sistem otomatis membuat akun bawaan `admin` (PIN `123456`) dan `staff` (PIN `1234`).
+- Auto-seeding akun bawaan (`admin` PIN `123456` dan `staff` PIN `1234`) pada tabel `users` yang kosong **nonaktif secara default** di produksi (*fail-closed*). Untuk *bootstrap* awal Worker baru sebelum migrasi dari desktop, aktifkan sementara variabel lingkungan `ALLOW_DEFAULT_SEED="true"`, jalankan **Migrasi Data Lokal ke Cloud** atau ubah PIN segera, lalu hapus variabel tersebut.
 - Segera ubah PIN akun `admin` dan `staff` setelah deploy atau setelah menjalankan **Migrasi Data Lokal ke Cloud** (`POST /api/migration/import`).
 - Seluruh sesi JWT berlaku 30 hari dan divalidasi terhadap `users.token_version` di D1 pada setiap request, sehingga pergantian PIN atau penghapusan akun langsung mencabut token lama.

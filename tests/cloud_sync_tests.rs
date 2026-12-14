@@ -4,8 +4,8 @@ use excel_subset_lib::commands::{
     get_invoice_cloud_status_inner, get_invoices_inner, invoice_cloud_change_pin_inner,
     invoice_cloud_create_user_inner, invoice_cloud_delete_user_inner,
     invoice_cloud_list_users_inner, migrate_local_invoices_to_cloud_inner,
-    preview_invoice_svg_inner, update_invoice_cloud_settings_inner,
-    upload_invoice_cloud_asset_file_inner, AppState,
+    preview_invoice_svg_inner, restore_database_from_path_inner,
+    update_invoice_cloud_settings_inner, upload_invoice_cloud_asset_file_inner, AppState,
 };
 use excel_subset_lib::db;
 use excel_subset_lib::invoice::{
@@ -1016,5 +1016,80 @@ fn test_stale_401_does_not_wipe_newer_cloud_session_token() {
     assert_eq!(live_token.as_deref(), Some("fresh-new-token"));
 
     handle.join().unwrap();
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn test_restore_database_clears_local_and_cloud_sessions() {
+    let (conn, root_dir, assets_dir) = setup_isolated_env();
+    let db_path = root_dir.join("test_cloud_sync.sqlite");
+    let backup_path = root_dir.join("backup_snapshot.sqlite");
+    let archive_dir = root_dir.join("archive");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+
+    db::backup_database(&conn, &backup_path).expect("backup should succeed");
+
+    let state = AppState {
+        db: Mutex::new(conn),
+        db_path,
+        archive_dir,
+        cert_assets_dir: assets_dir,
+        current_user: Mutex::new(None),
+        cloud_session: Mutex::new(CloudSessionState::default()),
+    };
+
+    auth_login_inner(&state, "admin", "123456").expect("admin login should succeed");
+    {
+        let mut sess = state.cloud_session.lock().unwrap();
+        sess.token = Some("pre-restore-jwt-token".to_string());
+        sess.user = Some(CloudUserProfile {
+            id: 1,
+            username: "admin".to_string(),
+            full_name: "Administrator".to_string(),
+            role: "admin".to_string(),
+            created_at: None,
+            last_login: None,
+        });
+        sess.cached_settings = Some(CloudSettingsResponse {
+            business_name: "Pre-Restore".to_string(),
+            business_address: "Addr".to_string(),
+            contact_number: "081".to_string(),
+            bank_name: "BRI".to_string(),
+            bank_account_name: "Anda".to_string(),
+            bank_account_number: "001".to_string(),
+            payment_note: "Note".to_string(),
+            default_tax_rate: 10.0,
+            issued_city: "Kuta".to_string(),
+            signer_name: "Admin".to_string(),
+            signer_title: "Owner".to_string(),
+            signature_mode: "digital".to_string(),
+            has_custom_logo: false,
+            has_custom_signature: false,
+            logo_data_uri: String::new(),
+            signature_data_uri: None,
+        });
+    }
+
+    restore_database_from_path_inner(&state, &backup_path)
+        .expect("restore_database_from_path_inner should succeed");
+
+    assert!(
+        state.current_user.lock().unwrap().is_none(),
+        "local current_user must be cleared after DB restore"
+    );
+    {
+        let sess = state.cloud_session.lock().unwrap();
+        assert!(sess.token.is_none(), "cloud token must be cleared");
+        assert!(sess.user.is_none(), "cloud user must be cleared");
+        assert!(
+            sess.cached_settings.is_none(),
+            "cloud cached_settings must be cleared"
+        );
+    }
+
+    let err = get_invoice_cloud_settings_inner(&state)
+        .expect_err("commands requiring auth must fail after restore invalidates session");
+    assert!(err.contains("Sesi belum masuk"));
+
     let _ = std::fs::remove_dir_all(root_dir);
 }

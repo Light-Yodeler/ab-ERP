@@ -249,6 +249,16 @@ export async function verifySessionToken(
 }
 
 /**
+ * Default credential seeding is opt-in (`ALLOW_DEFAULT_SEED === "true"`) so production
+ * deployments stay fail-closed unless an operator explicitly enables initial bootstrapping.
+ */
+export function shouldAllowDefaultSeed(
+  env: Pick<Env, "ALLOW_DEFAULT_SEED">
+): boolean {
+  return env.ALLOW_DEFAULT_SEED === "true";
+}
+
+/**
  * Seeds default `admin` (PIN 123456) and `staff` (PIN 1234) accounts when `users` is empty.
  */
 export async function ensureDefaultUsersSeeded(db: D1Database): Promise<void> {

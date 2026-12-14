@@ -746,3 +746,80 @@ fn test_dp_and_settlement_separated_persistence_and_validation() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn test_bank_account_commands_enforce_admin_rbac() {
+    use excel_subset_lib::commands::{
+        auth_login_inner, delete_invoice_bank_account_inner, get_invoice_bank_accounts_inner,
+        save_invoice_bank_account_inner, AppState,
+    };
+    use excel_subset_lib::invoice_cloud_sync::CloudSessionState;
+    use std::sync::Mutex;
+
+    let (conn, dir) = setup_test_db();
+    let db_path = dir.join("test_invoice.sqlite");
+    let archive_dir = dir.join("archive");
+    let cert_assets_dir = dir.join("cert_assets");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    std::fs::create_dir_all(&cert_assets_dir).unwrap();
+
+    let state = AppState {
+        db: Mutex::new(conn),
+        db_path,
+        archive_dir,
+        cert_assets_dir,
+        current_user: Mutex::new(None),
+        cloud_session: Mutex::new(CloudSessionState::default()),
+    };
+
+    auth_login_inner(&state, "staff", "1234").expect("staff login should succeed");
+
+    let initial_banks = get_invoice_bank_accounts_inner(&state).expect("staff can list banks");
+    assert_eq!(initial_banks.len(), 1);
+    let default_id = initial_banks[0].id;
+
+    let staff_save_err = save_invoice_bank_account_inner(
+        &state,
+        &InvoiceBankAccountInput {
+            id: None,
+            bank_name: "Bank Unauthorized".to_string(),
+            account_name: "Staff Hijack".to_string(),
+            account_number: "999-888-777".to_string(),
+            is_default: true,
+        },
+    )
+    .expect_err("staff must not save bank accounts");
+    assert!(staff_save_err.contains("Akses ditolak"));
+
+    let staff_del_err = delete_invoice_bank_account_inner(&state, default_id)
+        .expect_err("staff must not delete bank accounts");
+    assert!(staff_del_err.contains("Akses ditolak"));
+
+    {
+        let conn = state.db.lock().unwrap();
+        let settings = db::get_settings(&conn).unwrap();
+        assert_eq!(settings.get("invBankName").unwrap(), "Bank BRI");
+    }
+
+    auth_login_inner(&state, "admin", "123456").expect("admin login should succeed");
+    let created = save_invoice_bank_account_inner(
+        &state,
+        &InvoiceBankAccountInput {
+            id: None,
+            bank_name: "Bank Mandiri".to_string(),
+            account_name: "Anda Admin".to_string(),
+            account_number: "161-00-2222".to_string(),
+            is_default: true,
+        },
+    )
+    .expect("admin can save bank account");
+    assert!(created.is_default);
+
+    delete_invoice_bank_account_inner(&state, default_id)
+        .expect("admin can delete bank account");
+    let remaining = get_invoice_bank_accounts_inner(&state).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].bank_name, "Bank Mandiri");
+
+    let _ = std::fs::remove_dir_all(dir);
+}

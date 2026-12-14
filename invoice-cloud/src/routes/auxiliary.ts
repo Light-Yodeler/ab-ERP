@@ -743,7 +743,7 @@ banksRoutes.get("/", async (c) => {
   return c.json(result.results.map(mapBankRow));
 });
 
-banksRoutes.post("/", async (c) => {
+banksRoutes.post("/", requireAdmin, async (c) => {
   const body = await parseJsonObject(c);
   const id = parseOptionalIdField(body.id, "ID rekening bank tidak valid.");
   const bankName =
@@ -926,7 +926,7 @@ banksRoutes.post("/", async (c) => {
   return c.json(mapBankRow(saved), 201);
 });
 
-banksRoutes.delete("/:id", async (c) => {
+banksRoutes.delete("/:id", requireAdmin, async (c) => {
   const id = parsePositiveIntId(
     c.req.param("id"),
     "ID rekening bank tidak valid."

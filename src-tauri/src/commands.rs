@@ -120,26 +120,34 @@ pub fn pick_save_file(default_name: Option<String>) -> Result<Option<String>, St
 }
 
 #[tauri::command]
-pub fn analyze_excel(file_path: String) -> Result<ExcelAnalysis, String> {
+pub fn analyze_excel(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<ExcelAnalysis, String> {
+    require_authenticated(&state)?;
     analyze_excel_file(&file_path)
 }
 
 #[tauri::command]
 pub fn solve_subset(
+    state: State<'_, AppState>,
     items: Vec<TransactionItem>,
     options: SolverOptions,
 ) -> Result<SolverResult, String> {
+    require_authenticated(&state)?;
     run_solver(&items, &options)
         .ok_or_else(|| "Gagal menemukan kombinasi subset yang memenuhi kriteria.".to_string())
 }
 
 #[tauri::command]
 pub fn export_excel(
+    state: State<'_, AppState>,
     source_path: String,
     destination_path: String,
     items: Vec<TransactionItem>,
     selected_indices: Vec<usize>,
 ) -> Result<String, String> {
+    require_authenticated(&state)?;
     export_solution_to_excel(&source_path, &destination_path, &items, &selected_indices)
 }
 
@@ -962,6 +970,26 @@ pub fn backup_database_dialog(state: State<'_, AppState>) -> Result<String, Stri
     ))
 }
 
+pub fn restore_database_from_path_inner(
+    state: &AppState,
+    backup_file: &Path,
+) -> Result<String, String> {
+    require_admin_state(state)?;
+    {
+        let mut conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::restore_database(&state.db_path, backup_file)?;
+        // Reopen SQLite connection via init_db so pre-v1.7/v1.7.0 backups run additive migrations
+        let new_conn = db::init_db(&state.db_path)
+            .map_err(|e| format!("Gagal memuat ulang koneksi database: {}", e))?;
+        *conn = new_conn;
+    }
+
+    // Clear both local user session and cloud session because users/settings tables were replaced
+    auth_logout_inner(state)?;
+
+    Ok("Database berhasil dipulihkan dari cadangan!".to_string())
+}
+
 #[tauri::command]
 pub fn restore_database_dialog(state: State<'_, AppState>) -> Result<String, String> {
     require_admin(&state)?;
@@ -974,17 +1002,7 @@ pub fn restore_database_dialog(state: State<'_, AppState>) -> Result<String, Str
         None => return Ok("Pemulihan dibatalkan oleh pengguna.".to_string()),
     };
 
-    let mut conn = state.db.lock().map_err(|e| e.to_string())?;
-
-    // Perform file restore
-    db::restore_database(&state.db_path, &backup_file)?;
-
-    // Reopen SQLite connection via init_db so pre-v1.7/v1.7.0 backups run additive migrations
-    let new_conn = db::init_db(&state.db_path)
-        .map_err(|e| format!("Gagal memuat ulang koneksi database: {}", e))?;
-    *conn = new_conn;
-
-    Ok("Database berhasil dipulihkan dari cadangan!".to_string())
+    restore_database_from_path_inner(&state, &backup_file)
 }
 
 // ==========================================
@@ -1792,7 +1810,7 @@ pub fn save_invoice_bank_account_inner(
     state: &AppState,
     payload: &InvoiceBankAccountInput,
 ) -> Result<InvoiceBankAccountRow, String> {
-    require_authenticated_state(state)?;
+    require_admin_state(state)?;
     let (cloud_enabled, _) = load_cloud_mode(state)?;
     if cloud_enabled {
         return run_cloud_authed(state, |client| client.save_bank(payload));
@@ -1802,7 +1820,7 @@ pub fn save_invoice_bank_account_inner(
 }
 
 pub fn delete_invoice_bank_account_inner(state: &AppState, id: i64) -> Result<(), String> {
-    require_authenticated_state(state)?;
+    require_admin_state(state)?;
     let (cloud_enabled, _) = load_cloud_mode(state)?;
     if cloud_enabled {
         return run_cloud_authed(state, |client| client.delete_bank(id));

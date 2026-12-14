@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   generateSalt,
   hashPin,
+  shouldAllowDefaultSeed,
   signSessionToken,
   verifyPin,
   verifySessionToken,
 } from "../src/auth";
+import app from "../src/index";
 import { AppError } from "../src/types";
 
 interface UserProfileResponse {
@@ -631,5 +633,28 @@ describe("auth crypto, sessions, and user routes", () => {
     expect(lockedRes.status).toBe(429);
     const retryAfter = Number(lockedRes.headers.get("retry-after"));
     expect(retryAfter).toBeGreaterThan(0);
+  });
+
+  it("disables default credential auto-seeding unless ALLOW_DEFAULT_SEED === 'true'", async () => {
+    expect(shouldAllowDefaultSeed({ ALLOW_DEFAULT_SEED: undefined })).toBe(false);
+    expect(shouldAllowDefaultSeed({ ALLOW_DEFAULT_SEED: "false" })).toBe(false);
+    expect(shouldAllowDefaultSeed({ ALLOW_DEFAULT_SEED: "1" })).toBe(false);
+    expect(shouldAllowDefaultSeed({ ALLOW_DEFAULT_SEED: "true" })).toBe(true);
+
+    const res = await app.request(
+      "https://example.com/api/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "admin", pin: "123456" }),
+      },
+      { ...env, ALLOW_DEFAULT_SEED: undefined }
+    );
+    expect(res.status).toBe(401);
+
+    const countRow = await env.DB.prepare("SELECT COUNT(*) AS count FROM users").first<{
+      count: number;
+    }>();
+    expect(countRow?.count ?? -1).toBe(0);
   });
 });

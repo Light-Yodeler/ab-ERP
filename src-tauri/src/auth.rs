@@ -1,11 +1,17 @@
 use pbkdf2::pbkdf2_hmac;
 use rand::RngCore;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::Sha512;
 
 const PBKDF2_ITERATIONS: u32 = 10_000;
 const KEY_LEN: usize = 64; // 512 bits
+const LOGIN_WINDOW_SECONDS: i64 = 900;
+const LOGIN_LOCKOUT_SECONDS: i64 = 900;
+const MAX_USER_FAILED_ATTEMPTS: i64 = 5;
+const DUMMY_SALT: &str = "00000000000000000000000000000000";
+const DUMMY_HASH: &str = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+const INVALID_CREDENTIALS_MSG: &str = "Username atau PIN yang Anda masukkan salah.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserProfile {
@@ -15,6 +21,8 @@ pub struct UserProfile {
     pub role: String,
     pub created_at: Option<String>,
     pub last_login: Option<String>,
+    #[serde(default)]
+    pub using_default_pin: bool,
 }
 
 /// Generates a 16-byte random salt as a 32-character lowercase hex string.
@@ -69,16 +77,88 @@ pub fn seed_default_users(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-/// Authenticates a user by username and PIN. Returns UserProfile on success.
+fn is_default_account_pin(username: &str, pin: &str) -> bool {
+    (username.eq_ignore_ascii_case("admin") && pin == "123456")
+        || (username.eq_ignore_ascii_case("staff") && pin == "1234")
+}
+
+fn check_login_lockout(conn: &Connection, scope_key: &str, now_sec: i64) -> Result<(), String> {
+    let locked_until: Option<i64> = conn
+        .query_row(
+            "SELECT locked_until FROM login_attempts WHERE scope_key = ?1",
+            params![scope_key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Kesalahan database: {}", e))?;
+
+    if let Some(until) = locked_until {
+        if until > now_sec {
+            let remaining = (until - now_sec).max(1);
+            return Err(format!(
+                "Terlalu banyak percobaan login gagal. Coba lagi dalam {} detik.",
+                remaining
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn record_login_failure(conn: &Connection, scope_key: &str, now_sec: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO login_attempts (scope_key, failed_count, first_failed_at, locked_until)
+         VALUES (?1, 1, ?2, 0)
+         ON CONFLICT(scope_key) DO UPDATE SET
+           failed_count = CASE
+             WHEN (?2 - login_attempts.first_failed_at) >= ?3 THEN 1
+             ELSE login_attempts.failed_count + 1
+           END,
+           first_failed_at = CASE
+             WHEN (?2 - login_attempts.first_failed_at) >= ?3 THEN ?2
+             ELSE login_attempts.first_failed_at
+           END,
+           locked_until = CASE
+             WHEN (
+               CASE
+                 WHEN (?2 - login_attempts.first_failed_at) >= ?3 THEN 1
+                 ELSE login_attempts.failed_count + 1
+               END
+             ) >= ?4 THEN ?2 + ?5
+             ELSE 0
+           END",
+        params![
+            scope_key,
+            now_sec,
+            LOGIN_WINDOW_SECONDS,
+            MAX_USER_FAILED_ATTEMPTS,
+            LOGIN_LOCKOUT_SECONDS
+        ],
+    )
+    .map_err(|e| format!("Kesalahan database: {}", e))?;
+    Ok(())
+}
+
+/// Authenticates a user by username and PIN with per-user lockout and uniform error messages.
 pub fn authenticate(
     conn: &Connection,
     username: &str,
     pin: &str,
 ) -> Result<UserProfile, String> {
+    let trimmed_username = username.trim();
+    if trimmed_username.is_empty() {
+        return Err(INVALID_CREDENTIALS_MSG.to_string());
+    }
+
+    let now_sec = chrono::Utc::now().timestamp();
+    let scope_key = format!("user:{}", trimmed_username.to_ascii_lowercase());
+    check_login_lockout(conn, &scope_key, now_sec)?;
+
     let user_opt = conn
         .query_row(
-            "SELECT id, username, pin_hash, salt, full_name, role, created_at, last_login FROM users WHERE username = ?1",
-            params![username],
+            "SELECT id, username, pin_hash, salt, full_name, role, created_at, last_login
+             FROM users
+             WHERE LOWER(username) = LOWER(?1)",
+            params![trimmed_username],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -92,16 +172,24 @@ pub fn authenticate(
                 ))
             },
         )
-        .map_err(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => "Pengguna tidak ditemukan.".to_string(),
-            _ => format!("Kesalahan database: {}", e),
-        })?;
+        .optional()
+        .map_err(|e| format!("Kesalahan database: {}", e))?;
 
-    let (id, uname, pin_hash, salt, full_name, role, created_at, _) = user_opt;
+    let Some((id, uname, pin_hash, salt, full_name, role, created_at, _)) = user_opt else {
+        let _ = verify_pin(pin, DUMMY_SALT, DUMMY_HASH);
+        record_login_failure(conn, &scope_key, now_sec)?;
+        return Err(INVALID_CREDENTIALS_MSG.to_string());
+    };
 
     if !verify_pin(pin, &salt, &pin_hash) {
-        return Err("PIN yang Anda masukkan salah.".to_string());
+        record_login_failure(conn, &scope_key, now_sec)?;
+        return Err(INVALID_CREDENTIALS_MSG.to_string());
     }
+
+    let _ = conn.execute(
+        "DELETE FROM login_attempts WHERE scope_key = ?1",
+        params![scope_key],
+    );
 
     // Update last_login timestamp with local system time
     let now_local = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -110,6 +198,8 @@ pub fn authenticate(
         params![now_local, id],
     );
 
+    let using_default_pin = is_default_account_pin(&uname, pin);
+
     Ok(UserProfile {
         id,
         username: uname,
@@ -117,6 +207,7 @@ pub fn authenticate(
         role,
         created_at,
         last_login: Some(now_local),
+        using_default_pin,
     })
 }
 
@@ -135,6 +226,7 @@ pub fn list_users(conn: &Connection) -> Result<Vec<UserProfile>, String> {
                 role: row.get(3)?,
                 created_at: row.get(4)?,
                 last_login: row.get(5)?,
+                using_default_pin: false,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -186,6 +278,7 @@ pub fn create_user(
         role: role.to_string(),
         created_at: Some(now_local),
         last_login: None,
+        using_default_pin: false,
     })
 }
 
