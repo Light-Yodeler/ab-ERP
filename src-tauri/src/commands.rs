@@ -28,8 +28,9 @@ use crate::tax_report::{
 };
 use invoice_core::cloud_client::InvoiceCloudClient;
 use invoice_core::models::{
-    CloudHealthResponse, CloudSettingsResponse, CloudUserProfile, CreateUserInput,
-    MigrationReport, UpdateInvoiceSettingsInput,
+    CloudBackupCounts, CloudBackupSnapshot, CloudHealthResponse, CloudSettingsResponse,
+    CloudUserProfile, CreateUserInput, MigrationReport, UpdateInvoiceSettingsInput,
+    CLOUD_BACKUP_FORMAT, CLOUD_BACKUP_VERSION,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -2544,6 +2545,123 @@ pub fn migrate_local_invoices_to_cloud(
         overwrite_settings,
         overwrite_assets,
     )
+}
+
+const MAX_CLOUD_BACKUP_FILE_BYTES: u64 = 10 * 1024 * 1024;
+
+pub fn backup_invoice_cloud_to_path_inner(
+    state: &AppState,
+    target_path: &Path,
+) -> Result<CloudBackupCounts, String> {
+    require_admin_state(state)?;
+    let snapshot = run_cloud_authed(state, |client| client.export_cloud_backup())?;
+    if snapshot.format != CLOUD_BACKUP_FORMAT || snapshot.version != CLOUD_BACKUP_VERSION {
+        return Err(
+            "Format atau versi cadangan Database Cloud dari server tidak dikenali.".to_string(),
+        );
+    }
+    let json = serde_json::to_string_pretty(&snapshot)
+        .map_err(|e| format!("Gagal memformat JSON cadangan Cloud: {}", e))?;
+    std::fs::write(target_path, json)
+        .map_err(|e| format!("Gagal menyimpan berkas cadangan Cloud: {}", e))?;
+    Ok(snapshot.counts)
+}
+
+pub fn restore_invoice_cloud_from_path_inner(
+    state: &AppState,
+    backup_path: &Path,
+    overwrite_settings: bool,
+    overwrite_assets: bool,
+) -> Result<MigrationReport, String> {
+    require_admin_state(state)?;
+    let meta = std::fs::metadata(backup_path)
+        .map_err(|e| format!("Gagal membaca metadata berkas cadangan: {}", e))?;
+    if !meta.is_file() {
+        return Err("Jalur yang dipilih bukan berkas yang valid.".to_string());
+    }
+    if meta.len() == 0 {
+        return Err("Berkas cadangan Cloud kosong.".to_string());
+    }
+    if meta.len() > MAX_CLOUD_BACKUP_FILE_BYTES {
+        return Err(
+            "Ukuran berkas cadangan Cloud melebihi batas maksimum 10 MB.".to_string(),
+        );
+    }
+    let raw = std::fs::read_to_string(backup_path)
+        .map_err(|e| format!("Gagal membaca berkas cadangan Cloud: {}", e))?;
+    let snapshot: CloudBackupSnapshot = serde_json::from_str(&raw)
+        .map_err(|e| format!("Format JSON berkas cadangan Cloud tidak valid: {}", e))?;
+    if snapshot.format != CLOUD_BACKUP_FORMAT || snapshot.version != CLOUD_BACKUP_VERSION {
+        return Err(
+            "Berkas yang dipilih bukan cadangan Database Cloud Anda Invoice yang valid (format/versi tidak cocok)."
+                .to_string(),
+        );
+    }
+
+    let mut payload = snapshot.data;
+    // Never allow backup files to create or overwrite Cloud user credentials
+    payload.users.clear();
+    payload.overwrite_settings = overwrite_settings;
+    payload.overwrite_assets = overwrite_assets;
+
+    let report = run_cloud_authed(state, |client| client.import_migration(&payload))?;
+    if let Ok(mut guard) = state.cloud_session.lock() {
+        guard.cached_settings = None;
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub fn backup_invoice_cloud_dialog(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    require_admin(&state)?;
+    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let default_name = format!("anda_invoice_cloud_backup_{}.json", timestamp);
+
+    let save_target = rfd::FileDialog::new()
+        .add_filter("Backup Cloud Invoice (*.json)", &["json"])
+        .set_file_name(&default_name)
+        .save_file();
+
+    let target_path = match save_target {
+        Some(p) => p,
+        None => return Ok(None),
+    };
+
+    let counts = backup_invoice_cloud_to_path_inner(&state, &target_path)?;
+    Ok(Some(format!(
+        "Backup Database Cloud berhasil disimpan ke: {} ({} invoice, {} hold, {} katalog, {} rekening, {} aset).",
+        target_path.display(),
+        counts.invoices,
+        counts.holds,
+        counts.catalog_items,
+        counts.bank_accounts,
+        counts.assets
+    )))
+}
+
+#[tauri::command]
+pub fn restore_invoice_cloud_dialog(
+    state: State<'_, AppState>,
+    overwrite_settings: bool,
+    overwrite_assets: bool,
+) -> Result<Option<MigrationReport>, String> {
+    require_admin(&state)?;
+    let pick_target = rfd::FileDialog::new()
+        .add_filter("Backup Cloud Invoice (*.json)", &["json"])
+        .pick_file();
+
+    let backup_path = match pick_target {
+        Some(p) => p,
+        None => return Ok(None),
+    };
+
+    restore_invoice_cloud_from_path_inner(
+        &state,
+        &backup_path,
+        overwrite_settings,
+        overwrite_assets,
+    )
+    .map(Some)
 }
 
 #[tauri::command]

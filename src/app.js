@@ -601,6 +601,16 @@
         warnings: [],
       };
     }
+    if (cmd === 'backup_invoice_cloud_dialog') {
+      return 'Backup Database Cloud berhasil disimpan ke: /tmp/anda_invoice_cloud_backup_mock.json (0 invoice, 0 hold, 0 katalog, 1 rekening, 0 aset).';
+    }
+    if (cmd === 'restore_invoice_cloud_dialog') {
+      return {
+        inserted: { users: 0, settings: args.overwriteSettings ? 1 : 0, assets: 0, catalog_items: 0, bank_accounts: 0, sequences: 0, invoices: 0, holds: 0 },
+        skipped: { users: 0, settings: args.overwriteSettings ? 0 : 1, assets: 0, catalog_items: 0, bank_accounts: 1, sequences: 0, invoices: 0, holds: 0 },
+        warnings: [],
+      };
+    }
     if (cmd === 'get_invoice_cloud_settings') {
       return { ...mockCloudState.settings };
     }
@@ -8883,6 +8893,7 @@
       if (!isAdminUser()) return;
       setStatusLine('inv-cloud-sync-status', '');
       document.getElementById('inv-mig-result-box')?.classList.add('hidden');
+      document.getElementById('inv-cloud-backup-result')?.classList.add('hidden');
       const st = await refreshInvCloudStatus();
       const urlInput = document.getElementById('inv-cloud-url-input');
       const enabledChk = document.getElementById('inv-cloud-enabled-toggle');
@@ -9035,6 +9046,83 @@
         await reloadInvoiceAfterCloudStateChange();
       } catch (err) {
         setStatusLine('inv-cloud-sync-status', `Gagal mengaktifkan Mode Cloud: ${err}`, 'error');
+      }
+    });
+
+    document.getElementById('btn-inv-cloud-backup')?.addEventListener('click', async () => {
+      if (!isAdminUser()) return;
+      const btn = document.getElementById('btn-inv-cloud-backup');
+      if (btn) btn.disabled = true;
+      setStatusLine('inv-cloud-sync-status', 'Mengunduh cadangan Database Cloud...', 'info');
+      try {
+        const msg = await invoke('backup_invoice_cloud_dialog');
+        if (msg) {
+          setStatusLine('inv-cloud-sync-status', msg, 'success');
+        } else {
+          setStatusLine('inv-cloud-sync-status', 'Pencadangan Database Cloud dibatalkan.', 'info');
+        }
+      } catch (err) {
+        setStatusLine('inv-cloud-sync-status', `Gagal mencadangkan Database Cloud: ${err}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-inv-cloud-restore')?.addEventListener('click', async () => {
+      if (!isAdminUser()) return;
+      const overwriteSettings = Boolean(document.getElementById('inv-cloud-restore-overwrite-settings')?.checked);
+      const overwriteAssets = Boolean(document.getElementById('inv-cloud-restore-overwrite-assets')?.checked);
+      const confirmed = window.confirm(
+        'Pulihkan data dari berkas cadangan JSON ke Database Cloud? Data invoice yang sudah ada akan dilewati (aman/idempoten).'
+      );
+      if (!confirmed) return;
+
+      const btn = document.getElementById('btn-inv-cloud-restore');
+      if (btn) btn.disabled = true;
+      setStatusLine('inv-cloud-sync-status', 'Memulihkan cadangan ke Database Cloud...', 'info');
+      try {
+        const report = await invoke('restore_invoice_cloud_dialog', {
+          overwriteSettings,
+          overwriteAssets,
+        });
+        if (!report) {
+          setStatusLine('inv-cloud-sync-status', 'Pemulihan Database Cloud dibatalkan.', 'info');
+          return;
+        }
+        const ins = report.inserted || {};
+        const skp = report.skipped || {};
+        const rows = [
+          ['Invoice', ins.invoices ?? 0, skp.invoices ?? 0],
+          ['Hold', ins.holds ?? 0, skp.holds ?? 0],
+          ['Katalog', ins.catalog_items ?? 0, skp.catalog_items ?? 0],
+          ['Rekening', ins.bank_accounts ?? 0, skp.bank_accounts ?? 0],
+          ['Urutan Nomor', ins.sequences ?? 0, skp.sequences ?? 0],
+          ['Pengaturan', ins.settings ?? 0, skp.settings ?? 0],
+          ['Aset Logo/TTD', ins.assets ?? 0, skp.assets ?? 0],
+        ];
+        const countsEl = document.getElementById('inv-cloud-backup-result-counts');
+        if (countsEl) {
+          countsEl.innerHTML = rows.map(([label, iVal, sVal]) => `
+            <div><strong>${escapeHtml(label)}:</strong> ${escapeHtml(iVal)} masuk, ${escapeHtml(sVal)} dilewati</div>
+          `).join('');
+        }
+        const resWarnEl = document.getElementById('inv-cloud-backup-result-warnings');
+        if (resWarnEl) {
+          if (Array.isArray(report.warnings) && report.warnings.length > 0) {
+            resWarnEl.textContent = `Catatan: ${report.warnings.join(' | ')}`;
+            resWarnEl.classList.remove('hidden');
+          } else {
+            resWarnEl.classList.add('hidden');
+            resWarnEl.textContent = '';
+          }
+        }
+        document.getElementById('inv-cloud-backup-result')?.classList.remove('hidden');
+        await reloadInvoiceAfterCloudStateChange();
+        setStatusLine('inv-cloud-sync-status', 'Pemulihan Database Cloud selesai.', 'success');
+      } catch (err) {
+        setStatusLine('inv-cloud-sync-status', `Gagal memulihkan Database Cloud: ${err}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
       }
     });
 

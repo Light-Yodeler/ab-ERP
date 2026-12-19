@@ -987,3 +987,45 @@ fn test_excel_bounds_and_non_finite_amount_rejection() {
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_tourism_stay_category_rounding_boundaries() {
+    let temp_dir = std::env::temp_dir().join("anda_erp_tourism_stay_cat");
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    let db_path = temp_dir.join("test_tourism.sqlite");
+    let conn = init_db(&db_path).unwrap();
+
+    let insert_case = |month: &str, nights_list: &[i64]| {
+        for (idx, &nights) in nights_list.iter().enumerate() {
+            let ci = format!("{}-{:02}", month, 1 + idx as i64);
+            let co = format!("{}-{:02}", month, 1 + idx as i64 + nights);
+            conn.execute(
+                "INSERT INTO room_reservations (unit, date, guest_name, total_person, nationality, total_rooms, check_in_date, check_out_date, total_nights, rate, total_payment, source_file)
+                 VALUES ('Bungalows', ?1, 'Guest', 2, 'France', 1, ?1, ?2, ?3, 500000.0, ?4, 'fixture')",
+                rusqlite::params![ci, co, nights, (nights * 500_000) as f64],
+            )
+            .unwrap();
+        }
+    };
+
+    // avg = (1+2+3+3)/4 = 2.25 -> 1-2 MALAM
+    insert_case("2026-07", &[1, 2, 3, 3]);
+    let rep_low = generate_tourism_report(&conn, "Bungalows", "2026-07", 14).unwrap();
+    assert!((rep_low.avg_stay_nights - 2.25).abs() < 1e-6);
+    assert_eq!(rep_low.stay_category, "1-2 MALAM");
+
+    // avg = (2+3)/2 = 2.50 -> 3 MALAM
+    insert_case("2026-08", &[2, 3]);
+    let rep_mid = generate_tourism_report(&conn, "Bungalows", "2026-08", 14).unwrap();
+    assert!((rep_mid.avg_stay_nights - 2.5).abs() < 1e-6);
+    assert_eq!(rep_mid.stay_category, "3 MALAM");
+
+    // avg = (3+4)/2 = 3.50 -> > 3 MALAM
+    insert_case("2026-09", &[3, 4]);
+    let rep_high = generate_tourism_report(&conn, "Bungalows", "2026-09", 14).unwrap();
+    assert!((rep_high.avg_stay_nights - 3.5).abs() < 1e-6);
+    assert_eq!(rep_high.stay_category, "> 3 MALAM");
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}

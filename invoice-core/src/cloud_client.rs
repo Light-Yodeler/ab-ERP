@@ -1,8 +1,8 @@
 use crate::models::{
-    ChangePinInput, CloudHealthResponse, CloudSettingsResponse, CloudUserProfile, CreateUserInput,
-    InvoiceBankAccountInput, InvoiceBankAccountRow, InvoiceCatalogItemInput,
-    InvoiceCatalogItemRow, InvoiceHoldInput, InvoiceHoldRow, InvoiceInput, InvoiceRow,
-    LoginResponse, MigrationPayload, MigrationReport, PaginatedInvoices,
+    ChangePinInput, CloudBackupSnapshot, CloudHealthResponse, CloudSettingsResponse,
+    CloudUserProfile, CreateUserInput, InvoiceBankAccountInput, InvoiceBankAccountRow,
+    InvoiceCatalogItemInput, InvoiceCatalogItemRow, InvoiceHoldInput, InvoiceHoldRow, InvoiceInput,
+    InvoiceRow, LoginResponse, MigrationPayload, MigrationReport, PaginatedInvoices,
     UpdateInvoiceSettingsInput,
 };
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -389,6 +389,12 @@ impl InvoiceCloudClient {
         let req = self
             .request(Method::POST, "/api/migration/import")
             .json(payload);
+        self.send_json(req)
+    }
+
+    /// Exports a full Cloud backup snapshot without user credentials (`GET /api/migration/export`, admin only).
+    pub fn export_cloud_backup(&self) -> Result<CloudBackupSnapshot, String> {
+        let req = self.request(Method::GET, "/api/migration/export");
         self.send_json(req)
     }
 

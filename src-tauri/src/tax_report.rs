@@ -573,6 +573,18 @@ fn aggregate_origins(map: HashMap<String, (String, i64, usize)>) -> Vec<TourismO
         .collect()
 }
 
+fn classify_stay_category(total_reservations: usize, avg_stay_nights: f64) -> &'static str {
+    if total_reservations == 0 {
+        "BELUM ADA DATA"
+    } else if avg_stay_nights < 2.5 {
+        "1-2 MALAM"
+    } else if avg_stay_nights < 3.5 {
+        "3 MALAM"
+    } else {
+        "> 3 MALAM"
+    }
+}
+
 /// Generates monthly tourism statistics for Dinas Pariwisata Form 1 from 13-column reservations.
 pub fn generate_tourism_report(
     conn: &Connection,
@@ -796,15 +808,7 @@ pub fn generate_tourism_report(
     } else {
         0.0
     };
-    let stay_category = if total_reservations == 0 {
-        "BELUM ADA DATA".to_string()
-    } else if avg_stay_nights <= 2.0 {
-        "1-2 MALAM".to_string()
-    } else if avg_stay_nights <= 3.0 {
-        "3 MALAM".to_string()
-    } else {
-        "> 3 MALAM".to_string()
-    };
+    let stay_category = classify_stay_category(total_reservations, avg_stay_nights).to_string();
 
     Ok(TourismFormReport {
         unit: unit.to_string(),
@@ -1630,9 +1634,10 @@ pub fn export_tourism_report_pdf(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_domestic_origin, normalize_origin_label, render_tax_report_pdf_bytes,
-        render_tax_report_svg, render_tourism_report_pdf_bytes, render_tourism_report_svg,
-        DailyRecapItem, TaxRecapReport, TourismFormReport, TourismOriginItem, TourismWeeklyRow,
+        classify_stay_category, is_domestic_origin, normalize_origin_label,
+        render_tax_report_pdf_bytes, render_tax_report_svg, render_tourism_report_pdf_bytes,
+        render_tourism_report_svg, DailyRecapItem, TaxRecapReport, TourismFormReport,
+        TourismOriginItem, TourismWeeklyRow,
     };
 
     fn sample_report(days: u32, with_revenue: bool) -> TaxRecapReport {
@@ -1774,6 +1779,21 @@ mod tests {
         assert_eq!(normalize_origin_label("Puerto Riko", false), "Puerto Riko");
         assert_eq!(normalize_origin_label("AUSTRALIA", false), "Australia");
         assert_eq!(normalize_origin_label("mataram", true), "Mataram");
+    }
+
+    #[test]
+    fn test_classify_stay_category_rounding() {
+        assert_eq!(classify_stay_category(0, 0.0), "BELUM ADA DATA");
+        assert_eq!(classify_stay_category(1, 1.0), "1-2 MALAM");
+        assert_eq!(classify_stay_category(29, 2.0), "1-2 MALAM");
+        assert_eq!(classify_stay_category(29, 2.24), "1-2 MALAM");
+        assert_eq!(classify_stay_category(10, 2.49), "1-2 MALAM");
+        assert_eq!(classify_stay_category(10, 2.5), "3 MALAM");
+        assert_eq!(classify_stay_category(18, 2.75), "3 MALAM");
+        assert_eq!(classify_stay_category(10, 3.0), "3 MALAM");
+        assert_eq!(classify_stay_category(10, 3.49), "3 MALAM");
+        assert_eq!(classify_stay_category(10, 3.5), "> 3 MALAM");
+        assert_eq!(classify_stay_category(10, 4.0), "> 3 MALAM");
     }
 
     #[test]

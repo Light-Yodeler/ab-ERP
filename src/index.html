@@ -2693,6 +2693,32 @@
           <div id="inv-mig-result-warnings" class="cert-status-line warning hidden"></div>
         </div>
       </section>
+
+      <section class="inv-cloud-panel" aria-labelledby="inv-cloud-backup-heading">
+        <h3 id="inv-cloud-backup-heading" class="inv-cloud-section-title">4. Cadangkan &amp; Pulihkan Database Cloud (JSON)</h3>
+        <p class="cert-field-hint">Mengunduh seluruh data invoice Cloud (invoice, item, hold, katalog, rekening, urutan nomor, pengaturan, serta aset logo/TTD) ke berkas <code>.json</code> tanpa menyimpan PIN atau akun pengguna. Pemulihan bersifat idempoten (melewati invoice yang sudah ada).</p>
+        <div class="inv-mig-options">
+          <label class="cert-checkbox-row" for="inv-cloud-restore-overwrite-settings">
+            <input type="checkbox" id="inv-cloud-restore-overwrite-settings">
+            <span>Saat pulihkan: timpa pengaturan &amp; profil usaha Cloud</span>
+          </label>
+          <label class="cert-checkbox-row" for="inv-cloud-restore-overwrite-assets">
+            <input type="checkbox" id="inv-cloud-restore-overwrite-assets">
+            <span>Saat pulihkan: timpa logo &amp; TTD Cloud</span>
+          </label>
+        </div>
+        <div class="inv-cloud-actions-row">
+          <button type="button" id="btn-inv-cloud-backup" class="btn cert-btn-primary btn-sm">Cadangkan Database Cloud (.json)</button>
+          <button type="button" id="btn-inv-cloud-restore" class="btn btn-secondary btn-sm">Pulihkan dari Backup (.json)</button>
+        </div>
+        <div id="inv-cloud-backup-result" class="inv-mig-result-box hidden">
+          <div class="inv-mig-result-header">
+            <strong>Hasil Pemulihan Backup Cloud</strong>
+          </div>
+          <div id="inv-cloud-backup-result-counts" class="inv-mig-result-counts"></div>
+          <div id="inv-cloud-backup-result-warnings" class="cert-status-line warning hidden"></div>
+        </div>
+      </section>
     </div>
   </dialog>
 

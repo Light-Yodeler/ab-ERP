@@ -418,3 +418,81 @@ fn test_logout_revokes_token_and_clears_memory() {
 
     handle.join().expect("server finished");
 }
+
+#[test]
+fn test_export_cloud_backup_sends_bearer_and_deserializes_snapshot() {
+    let snapshot_json = r#"{
+        "format": "anda-invoice-cloud-backup",
+        "version": 1,
+        "exported_at": "2026-12-20 00:15:00",
+        "exported_by": "admin",
+        "counts": {
+            "settings": 1,
+            "assets": 0,
+            "catalog_items": 1,
+            "bank_accounts": 1,
+            "sequences": 1,
+            "invoices": 1,
+            "holds": 0
+        },
+        "data": {
+            "settings": { "businessName": "Anda Bungalows" },
+            "assets": [],
+            "catalog_items": [{ "item_type": "room", "name": "Deluxe", "unit_price": 500000.0 }],
+            "bank_accounts": [{ "bank_name": "BRI", "account_name": "Anda", "account_number": "001", "is_default": true }],
+            "sequences": [{ "invoice_type": "room", "year": 2026, "last_seq": 1 }],
+            "invoices": [{
+                "invoice_no": "INV/ABR-RM/XII/2026/001",
+                "invoice_type": "room",
+                "bill_to": "Guest",
+                "issue_date": "2026-12-01",
+                "payment_due": "2026-12-02",
+                "discount_type": "none",
+                "discount_value": 0.0,
+                "discount_amount": 0.0,
+                "tax_enabled": true,
+                "tax_rate": 10.0,
+                "tax_amount": 50000.0,
+                "subtotal": 500000.0,
+                "total_amount": 550000.0,
+                "down_payment": 100000.0,
+                "settlement_amount": 450000.0,
+                "balance_due": 0.0,
+                "status": "paid",
+                "bank_name": "BRI",
+                "bank_account_name": "Anda",
+                "bank_account_number": "001",
+                "payment_note": "",
+                "issued_city": "Kuta",
+                "signer_name": "Admin",
+                "signer_title": "Manager",
+                "signature_mode": "digital",
+                "items": [{ "description": "Deluxe", "qty": 1.0, "duration": 1.0, "unit_price": 500000.0 }]
+            }],
+            "holds": []
+        }
+    }"#;
+
+    let (server_url, rx, handle) = spawn_mock_server(vec![("200 OK", snapshot_json)]);
+    let client = InvoiceCloudClient::new(server_url, Some("backup-tok".to_string()))
+        .expect("init client");
+    let snap = client
+        .export_cloud_backup()
+        .expect("export_cloud_backup should succeed");
+
+    let req = rx.recv().expect("captured request");
+    assert!(req.method_and_path.starts_with("GET /api/migration/export "));
+    assert!(req
+        .headers
+        .iter()
+        .any(|(k, v)| k == "authorization" && v == "Bearer backup-tok"));
+
+    assert_eq!(snap.format, "anda-invoice-cloud-backup");
+    assert_eq!(snap.version, 1);
+    assert_eq!(snap.counts.invoices, 1);
+    assert_eq!(snap.data.invoices.len(), 1);
+    assert_eq!(snap.data.invoices[0].settlement_amount, 450_000.0);
+    assert!(snap.data.users.is_empty());
+
+    handle.join().expect("server finished");
+}

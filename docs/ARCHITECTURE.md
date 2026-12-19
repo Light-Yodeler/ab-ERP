@@ -132,6 +132,8 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | `invoice_cloud_logout` | `{}` | `InvoiceCloudStatus` | Menghapus token dan cache sesi Cloud di memori tanpa keluar dari ERP lokal |
 | `get_local_invoice_migration_summary` | `{}` | `LocalMigrationSummary` | Menghitung jumlah data invoice lokal dan memeriksa batas ukuran aset <= 512.000 byte (khusus Admin) |
 | `migrate_local_invoices_to_cloud` | `{ cloudUrl, username, pin, overwriteSettings, overwriteAssets }` | `MigrationReport` | Mengekspor data invoice lokal, akun, pengaturan, dan aset valid secara idempoten ke `/api/migration/import` (khusus Admin) |
+| `backup_invoice_cloud_dialog` | `{}` | `Option<String>` | Mengunduh cadangan JSON seluruh data bisnis Cloud dari `/api/migration/export` tanpa kredensial pengguna ke disk lokal (khusus Admin) |
+| `restore_invoice_cloud_dialog` | `{ overwriteSettings, overwriteAssets }` | `Option<MigrationReport>` | Memvalidasi berkas cadangan JSON, mengosongkan `users`, lalu memulihkan secara idempoten ke `/api/migration/import` (khusus Admin) |
 | `get_invoice_cloud_settings` | `{}` | `CloudSettingsResponse` | Mengambil profil usaha Cloud, pengaturan default invoice, dan data URI aset logo/TTD dari D1 |
 | `update_invoice_cloud_settings` | `{ payload }` | `CloudSettingsResponse` | Memperbarui profil usaha dan default invoice di D1 secara terpisah dari modul lokal (khusus Admin) |
 | `upload_invoice_cloud_asset` | `{ kind }` | `Option<CloudSettingsResponse>` | Memilih gambar PNG/JPEG <= 512.000 byte dan mengunggah aset `logo` atau `signature` ke D1 (khusus Admin) |
@@ -150,7 +152,7 @@ Seluruh pemanggilan dari antarmuka pengguna dilakukan melalui pembungkus `invoke
 | **Invoice** | `GET/POST /api/invoices`, `GET /api/invoices/years`, `GET /api/invoices/next-no`, `GET/PUT/DELETE /api/invoices/:id`, `PATCH /api/invoices/:id/status` | Bearer (`PATCH status` & `DELETE` khusus `admin`) | CRUD invoice Kamar/Resto, batas nominal finit `<= 1e15`, pencarian `LIKE ... ESCAPE '\'`, filter/paginasi, dan penomoran atomik `invoice_sequences` |
 | **Hold, Katalog & Bank** | `GET/POST/PUT/DELETE /api/holds`, `GET/POST/DELETE /api/catalog`, `GET/POST/DELETE /api/banks` | Bearer (`POST`/`DELETE /api/banks` khusus `admin`) | Antrean Hold, katalog item Kamar/Resto, dan daftar rekening bank |
 | **Pengaturan & Aset** | `GET/PUT /api/settings`, `PUT/DELETE /api/settings/assets/:kind` | Bearer (`PUT`/`DELETE` khusus `admin`) | Profil usaha & default invoice Cloud, serta aset base64 PNG/JPEG <= 512.000 byte di `invoice_assets` |
-| **Migrasi** | `POST /api/migration/import` | Bearer + `admin` | Impor batch idempoten dari desktop ke 9 tabel D1 (batas body 10 MB, batas entri per seksi, validasi `payload_json` hold <= 65.536 byte) |
+| **Migrasi & Backup** | `GET /api/migration/export`, `POST /api/migration/import` | Bearer + `admin` | Ekspor snapshot backup JSON (tanpa kredensial `users`) dan impor batch idempoten dari desktop ke D1 (batas body 10 MB, batas entri per seksi, validasi `payload_json` hold <= 65.536 byte) |
 
 ---
 

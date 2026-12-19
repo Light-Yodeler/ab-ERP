@@ -858,4 +858,226 @@ describe("POST /api/migration/import", () => {
     ).first<{ cnt: number }>();
     expect(holdCount?.cnt).toBe(1);
   });
+
+  it("GET /api/migration/export requires admin, excludes users/credentials, and round-trips cleanly via POST /api/migration/import", async () => {
+    const adminToken = await loginToken("admin", "123456");
+    const staffToken = await loginToken("staff", "1234");
+
+    const unauthRes = await SELF.fetch("https://example.com/api/migration/export");
+    expect(unauthRes.status).toBe(401);
+
+    const staffRes = await SELF.fetch("https://example.com/api/migration/export", {
+      headers: { Authorization: `Bearer ${staffToken}` },
+    });
+    expect(staffRes.status).toBe(403);
+
+    // Seed all 7 data tables via import (including settlement, void, asset, hold)
+    const seedRes = await SELF.fetch("https://example.com/api/migration/import", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        overwrite_settings: true,
+        overwrite_assets: true,
+        settings: {
+          businessName: "Anda Backup Resort",
+          invDefaultTaxRate: "11",
+        },
+        assets: [
+          {
+            asset_key: "logo",
+            mime_type: "image/png",
+            data_base64: VALID_1X1_PNG_BASE64,
+          },
+        ],
+        catalog_items: [
+          { item_type: "room", name: "Suite Deluxe", unit_price: 750_000 },
+        ],
+        bank_accounts: [
+          {
+            bank_name: "Bank Mandiri",
+            account_name: "Anda Bungalows",
+            account_number: "123-456-789",
+            is_default: true,
+          },
+        ],
+        sequences: [{ invoice_type: "room", year: 2026, last_seq: 5 }],
+        invoices: [
+          {
+            invoice_no: "INV/ABR-RM/XII/2026/004",
+            invoice_type: "room",
+            bill_to: "Guest Paid Partial",
+            issue_date: "2026-12-05",
+            payment_due: "2026-12-07",
+            check_in_date: "2026-12-05",
+            check_out_date: "2026-12-07",
+            discount_type: "none",
+            discount_value: 0,
+            tax_enabled: true,
+            tax_rate: 10,
+            down_payment: 200_000,
+            settlement_amount: 1_450_000,
+            status: "paid",
+            signature_mode: "digital",
+            items: [
+              {
+                description: "Suite Deluxe",
+                qty: 1,
+                duration: 2,
+                unit_price: 750_000,
+              },
+            ],
+          },
+          {
+            invoice_no: "INV/ABR-RM/XII/2026/005",
+            invoice_type: "room",
+            bill_to: "Guest Void",
+            issue_date: "2026-12-06",
+            payment_due: "2026-12-07",
+            check_in_date: "2026-12-06",
+            check_out_date: "2026-12-07",
+            discount_type: "none",
+            discount_value: 0,
+            tax_enabled: false,
+            tax_rate: 10,
+            down_payment: 0,
+            settlement_amount: 0,
+            status: "void",
+            signature_mode: "none",
+            items: [
+              {
+                description: "Cancelled Room",
+                qty: 1,
+                duration: 1,
+                unit_price: 500_000,
+              },
+            ],
+          },
+        ],
+        holds: [
+          {
+            invoice_type: "restaurant",
+            bill_to: "Table 3 Hold",
+            total_amount: 120_000,
+            payload_json: JSON.stringify({ bill_to: "Table 3 Hold", items: [] }),
+          },
+        ],
+      }),
+    });
+    expect(seedRes.status).toBe(200);
+
+    const exportRes = await SELF.fetch("https://example.com/api/migration/export", {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(exportRes.status).toBe(200);
+    const snapshotText = await exportRes.text();
+    expect(snapshotText).not.toContain("pin_hash");
+    expect(snapshotText).not.toContain("salt");
+
+    const snapshot = JSON.parse(snapshotText) as {
+      format: string;
+      version: number;
+      exported_at: string;
+      exported_by: string;
+      counts: Record<string, number>;
+      data: Record<string, unknown>;
+    };
+    expect(snapshot.format).toBe("anda-invoice-cloud-backup");
+    expect(snapshot.version).toBe(1);
+    expect(snapshot.exported_by).toBe("admin");
+    expect("users" in snapshot.data).toBe(false);
+    expect(snapshot.counts.settings).toBe(2);
+    expect(snapshot.counts.assets).toBe(1);
+    expect(snapshot.counts.catalog_items).toBe(1);
+    expect(snapshot.counts.bank_accounts).toBe(1);
+    expect(snapshot.counts.sequences).toBe(1);
+    expect(snapshot.counts.invoices).toBe(2);
+    expect(snapshot.counts.holds).toBe(1);
+
+    // Wipe the 7 business data tables while keeping users intact
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM invoice_items"),
+      env.DB.prepare("DELETE FROM invoices"),
+      env.DB.prepare("DELETE FROM invoice_holds"),
+      env.DB.prepare("DELETE FROM invoice_catalog_items"),
+      env.DB.prepare("DELETE FROM invoice_bank_accounts"),
+      env.DB.prepare("DELETE FROM invoice_sequences"),
+      env.DB.prepare("DELETE FROM invoice_settings"),
+      env.DB.prepare("DELETE FROM invoice_assets"),
+    ]);
+
+    // Restore from snapshot.data
+    const restoreRes = await SELF.fetch("https://example.com/api/migration/import", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        ...snapshot.data,
+        overwrite_settings: true,
+        overwrite_assets: true,
+      }),
+    });
+    expect(restoreRes.status).toBe(200);
+    const restoreReport = (await restoreRes.json()) as MigrationReport;
+    expect(restoreReport.inserted.settings).toBe(2);
+    expect(restoreReport.inserted.assets).toBe(1);
+    expect(restoreReport.inserted.catalog_items).toBe(1);
+    expect(restoreReport.inserted.bank_accounts).toBe(1);
+    expect(restoreReport.inserted.sequences).toBe(1);
+    expect(restoreReport.inserted.invoices).toBe(2);
+    expect(restoreReport.inserted.holds).toBe(1);
+    expect(restoreReport.warnings).toEqual([]);
+
+    // Verify invoice settlement_amount, down_payment, items, and void status survived
+    const paidInv = await env.DB.prepare(
+      "SELECT total_amount, down_payment, settlement_amount, status, tax_enabled FROM invoices WHERE invoice_no = 'INV/ABR-RM/XII/2026/004'"
+    ).first<{
+      total_amount: number;
+      down_payment: number;
+      settlement_amount: number;
+      status: string;
+      tax_enabled: number;
+    }>();
+    expect(paidInv?.total_amount).toBe(1_650_000);
+    expect(paidInv?.down_payment).toBe(200_000);
+    expect(paidInv?.settlement_amount).toBe(1_450_000);
+    expect(paidInv?.status).toBe("paid");
+    expect(paidInv?.tax_enabled).toBe(1);
+
+    const voidInv = await env.DB.prepare(
+      "SELECT status FROM invoices WHERE invoice_no = 'INV/ABR-RM/XII/2026/005'"
+    ).first<{ status: string }>();
+    expect(voidInv?.status).toBe("void");
+
+    // Re-importing the same snapshot must be idempotent
+    const secondRestoreRes = await SELF.fetch(
+      "https://example.com/api/migration/import",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          ...snapshot.data,
+          overwrite_settings: false,
+          overwrite_assets: false,
+        }),
+      }
+    );
+    expect(secondRestoreRes.status).toBe(200);
+    const secondReport = (await secondRestoreRes.json()) as MigrationReport;
+    expect(secondReport.inserted.invoices).toBe(0);
+    expect(secondReport.skipped.invoices).toBe(2);
+    expect(secondReport.inserted.holds).toBe(0);
+    expect(secondReport.skipped.holds).toBe(1);
+    expect(secondReport.inserted.catalog_items).toBe(0);
+    expect(secondReport.skipped.catalog_items).toBe(1);
+    expect(secondReport.inserted.bank_accounts).toBe(0);
+    expect(secondReport.skipped.bank_accounts).toBe(1);
+  });
 });

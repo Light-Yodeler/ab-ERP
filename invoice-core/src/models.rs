@@ -597,3 +597,35 @@ pub struct MigrationReport {
     #[serde(default)]
     pub warnings: Vec<String>,
 }
+
+pub const CLOUD_BACKUP_FORMAT: &str = "anda-invoice-cloud-backup";
+pub const CLOUD_BACKUP_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CloudBackupCounts {
+    #[serde(default)]
+    pub settings: usize,
+    #[serde(default)]
+    pub assets: usize,
+    #[serde(default)]
+    pub catalog_items: usize,
+    #[serde(default)]
+    pub bank_accounts: usize,
+    #[serde(default)]
+    pub sequences: usize,
+    #[serde(default)]
+    pub invoices: usize,
+    #[serde(default)]
+    pub holds: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudBackupSnapshot {
+    pub format: String,
+    pub version: u32,
+    pub exported_at: String,
+    pub exported_by: String,
+    #[serde(default)]
+    pub counts: CloudBackupCounts,
+    pub data: MigrationPayload,
+}

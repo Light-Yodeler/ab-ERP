@@ -1,10 +1,11 @@
 use excel_subset_lib::commands::{
-    auth_login_inner, auth_logout_inner, clear_invoice_cloud_asset_inner,
-    configure_invoice_cloud_inner, create_invoice_inner, get_invoice_cloud_settings_inner,
-    get_invoice_cloud_status_inner, get_invoices_inner, invoice_cloud_change_pin_inner,
-    invoice_cloud_create_user_inner, invoice_cloud_delete_user_inner,
-    invoice_cloud_list_users_inner, migrate_local_invoices_to_cloud_inner,
-    preview_invoice_svg_inner, restore_database_from_path_inner,
+    auth_login_inner, auth_logout_inner, backup_invoice_cloud_to_path_inner,
+    clear_invoice_cloud_asset_inner, configure_invoice_cloud_inner, create_invoice_inner,
+    get_invoice_cloud_settings_inner, get_invoice_cloud_status_inner, get_invoices_inner,
+    invoice_cloud_change_pin_inner, invoice_cloud_create_user_inner,
+    invoice_cloud_delete_user_inner, invoice_cloud_list_users_inner,
+    migrate_local_invoices_to_cloud_inner, preview_invoice_svg_inner,
+    restore_database_from_path_inner, restore_invoice_cloud_from_path_inner,
     update_invoice_cloud_settings_inner, upload_invoice_cloud_asset_file_inner, AppState,
 };
 use excel_subset_lib::db;
@@ -1091,5 +1092,171 @@ fn test_restore_database_clears_local_and_cloud_sessions() {
         .expect_err("commands requiring auth must fail after restore invalidates session");
     assert!(err.contains("Sesi belum masuk"));
 
+    let _ = std::fs::remove_dir_all(root_dir);
+}
+
+#[test]
+fn test_cloud_backup_and_restore_roundtrip_and_guards() {
+    let (conn, root_dir, assets_dir) = setup_isolated_env();
+    let db_path = root_dir.join("test_cloud_sync.sqlite");
+    let archive_dir = root_dir.join("archive");
+    std::fs::create_dir_all(&archive_dir).unwrap();
+
+    let state = AppState {
+        db: Mutex::new(conn),
+        db_path,
+        archive_dir,
+        cert_assets_dir: assets_dir,
+        current_user: Mutex::new(None),
+        cloud_session: Mutex::new(CloudSessionState::default()),
+    };
+
+    let backup_path = root_dir.join("cloud_backup.json");
+    let bad_format_path = root_dir.join("bad_format.json");
+    let empty_path = root_dir.join("empty.json");
+    std::fs::write(&empty_path, "").unwrap();
+    std::fs::write(
+        &bad_format_path,
+        r#"{"format":"other","version":1,"exported_at":"2026-12-20","exported_by":"admin","data":{}}"#,
+    )
+    .unwrap();
+
+    // Non-admin (staff) must be rejected before any HTTP call
+    auth_login_inner(&state, "staff", "1234").expect("staff login");
+    assert!(backup_invoice_cloud_to_path_inner(&state, &backup_path).is_err());
+    assert!(restore_invoice_cloud_from_path_inner(&state, &backup_path, false, false).is_err());
+    auth_logout_inner(&state).unwrap();
+
+    let export_json = r#"{
+        "format": "anda-invoice-cloud-backup",
+        "version": 1,
+        "exported_at": "2026-12-20 00:20:00",
+        "exported_by": "admin",
+        "counts": {
+            "settings": 1,
+            "assets": 0,
+            "catalog_items": 1,
+            "bank_accounts": 1,
+            "sequences": 1,
+            "invoices": 1,
+            "holds": 0
+        },
+        "data": {
+            "settings": { "businessName": "Backup Resort" },
+            "assets": [],
+            "catalog_items": [{ "item_type": "room", "name": "Villa", "unit_price": 600000.0 }],
+            "bank_accounts": [{ "bank_name": "BRI", "account_name": "Anda", "account_number": "123", "is_default": true }],
+            "sequences": [{ "invoice_type": "room", "year": 2026, "last_seq": 3 }],
+            "invoices": [{
+                "invoice_no": "INV/ABR-RM/XII/2026/003",
+                "invoice_type": "room",
+                "bill_to": "Mr. Backup",
+                "issue_date": "2026-12-10",
+                "payment_due": "2026-12-12",
+                "discount_type": "none",
+                "discount_value": 0.0,
+                "discount_amount": 0.0,
+                "tax_enabled": false,
+                "tax_rate": 10.0,
+                "tax_amount": 0.0,
+                "subtotal": 600000.0,
+                "total_amount": 600000.0,
+                "down_payment": 100000.0,
+                "settlement_amount": 500000.0,
+                "balance_due": 0.0,
+                "status": "paid",
+                "bank_name": "BRI",
+                "bank_account_name": "Anda",
+                "bank_account_number": "123",
+                "payment_note": "",
+                "issued_city": "Kuta",
+                "signer_name": "Admin",
+                "signer_title": "Manager",
+                "signature_mode": "digital",
+                "items": [{ "description": "Villa", "qty": 1.0, "duration": 1.0, "unit_price": 600000.0 }]
+            }],
+            "holds": []
+        }
+    }"#;
+    let import_resp_json = r#"{"inserted":{"users":0,"settings":1,"assets":0,"catalog_items":1,"bank_accounts":1,"sequences":1,"invoices":1,"holds":0},"skipped":{"users":0,"settings":0,"assets":0,"catalog_items":0,"bank_accounts":0,"sequences":0,"invoices":0,"holds":0},"warnings":[]}"#;
+
+    let (url, rx, handle) = spawn_mock_server(vec![
+        ("200 OK", sample_cloud_login_json("tok-bak")),
+        ("200 OK", export_json.to_string()),
+        ("200 OK", import_resp_json.to_string()),
+    ]);
+
+    {
+        let conn = state.db.lock().unwrap();
+        let mut cfg = HashMap::new();
+        cfg.insert("invCloudEnabled".to_string(), "1".to_string());
+        cfg.insert("invCloudUrl".to_string(), url);
+        db::update_settings(&conn, &cfg).unwrap();
+    }
+    auth_login_inner(&state, "admin", "123456").expect("admin login");
+
+    // 1. Export backup writes valid JSON file
+    let counts = backup_invoice_cloud_to_path_inner(&state, &backup_path)
+        .expect("backup_invoice_cloud_to_path_inner should succeed");
+    assert_eq!(counts.invoices, 1);
+    assert!(backup_path.exists());
+
+    // 2. Empty and wrong-format files fail locally without hitting server
+    assert!(restore_invoice_cloud_from_path_inner(&state, &empty_path, false, false).is_err());
+    assert!(restore_invoice_cloud_from_path_inner(&state, &bad_format_path, false, false).is_err());
+
+    // 3. Inject a rogue user entry into the backup file and verify restore strips `users` and clears cached_settings
+    let mut parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&backup_path).unwrap()).unwrap();
+    parsed["data"]["users"] = serde_json::json!([{
+        "username": "evil_admin",
+        "pin_hash": "a".repeat(128),
+        "salt": "salt",
+        "full_name": "Evil",
+        "role": "admin"
+    }]);
+    std::fs::write(&backup_path, serde_json::to_string(&parsed).unwrap()).unwrap();
+
+    {
+        let mut sess = state.cloud_session.lock().unwrap();
+        sess.cached_settings = Some(CloudSettingsResponse {
+            business_name: "Stale Cache".to_string(),
+            business_address: "".to_string(),
+            contact_number: "".to_string(),
+            bank_name: "BRI".to_string(),
+            bank_account_name: "Anda".to_string(),
+            bank_account_number: "123".to_string(),
+            payment_note: "".to_string(),
+            default_tax_rate: 10.0,
+            issued_city: "Kuta".to_string(),
+            signer_name: "Admin".to_string(),
+            signer_title: "Manager".to_string(),
+            signature_mode: "digital".to_string(),
+            has_custom_logo: false,
+            has_custom_signature: false,
+            logo_data_uri: String::new(),
+            signature_data_uri: None,
+        });
+    }
+
+    let report = restore_invoice_cloud_from_path_inner(&state, &backup_path, true, false)
+        .expect("restore_invoice_cloud_from_path_inner should succeed");
+    assert_eq!(report.inserted.invoices, 1);
+    assert!(
+        state.cloud_session.lock().unwrap().cached_settings.is_none(),
+        "cached_settings must be cleared after restore"
+    );
+
+    let _login_req = rx.recv().unwrap();
+    let export_req = rx.recv().unwrap();
+    assert!(export_req.method_and_path.starts_with("GET /api/migration/export "));
+    let import_req = rx.recv().unwrap();
+    assert!(import_req.method_and_path.starts_with("POST /api/migration/import "));
+    let sent_body: serde_json::Value = serde_json::from_str(&import_req.body).unwrap();
+    assert_eq!(sent_body["users"].as_array().unwrap().len(), 0);
+    assert_eq!(sent_body["overwrite_settings"], true);
+    assert_eq!(sent_body["overwrite_assets"], false);
+
+    handle.join().unwrap();
     let _ = std::fs::remove_dir_all(root_dir);
 }

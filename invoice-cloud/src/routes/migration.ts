@@ -23,6 +23,9 @@ import {
   validateAssetKind,
 } from "./auxiliary";
 
+export const CLOUD_BACKUP_FORMAT = "anda-invoice-cloud-backup";
+export const CLOUD_BACKUP_VERSION = 1;
+
 export interface MigrationCounts {
   users: number;
   settings: number;
@@ -38,6 +41,45 @@ export interface MigrationReport {
   inserted: MigrationCounts;
   skipped: MigrationCounts;
   warnings: string[];
+}
+
+export interface CloudBackupCounts {
+  settings: number;
+  assets: number;
+  catalog_items: number;
+  bank_accounts: number;
+  sequences: number;
+  invoices: number;
+  holds: number;
+}
+
+export interface CloudBackupSnapshot {
+  format: string;
+  version: number;
+  exported_at: string;
+  exported_by: string;
+  counts: CloudBackupCounts;
+  data: {
+    settings: Record<string, string>;
+    assets: Array<{ asset_key: string; mime_type: string; data_base64: string }>;
+    catalog_items: Array<{ item_type: string; name: string; unit_price: number }>;
+    bank_accounts: Array<{
+      bank_name: string;
+      account_name: string;
+      account_number: string;
+      is_default: boolean;
+    }>;
+    sequences: Array<{ invoice_type: string; year: number; last_seq: number }>;
+    invoices: Array<Record<string, unknown>>;
+    holds: Array<{
+      invoice_type: string;
+      bill_to: string;
+      total_amount: number;
+      payload_json: string;
+      created_by: string | null;
+      updated_at: string | null;
+    }>;
+  };
 }
 
 const BATCH_CHUNK_SIZE = 50;
@@ -890,6 +932,237 @@ async function importHolds(
 
 const migrationRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 migrationRoutes.use("*", requireAuth, requireAdmin);
+
+migrationRoutes.get("/export", async (c) => {
+  const caller = c.get("user");
+  const db = c.env.DB;
+
+  const [
+    settingsRes,
+    assetsRes,
+    catalogRes,
+    banksRes,
+    sequencesRes,
+    invoicesRes,
+    itemsRes,
+    holdsRes,
+  ] = await Promise.all([
+    db
+      .prepare("SELECT key, value FROM invoice_settings ORDER BY key ASC")
+      .all<{ key: string; value: string }>(),
+    db
+      .prepare(
+        "SELECT asset_key, mime_type, data_base64 FROM invoice_assets ORDER BY asset_key ASC"
+      )
+      .all<{ asset_key: string; mime_type: string; data_base64: string }>(),
+    db
+      .prepare(
+        "SELECT item_type, name, unit_price FROM invoice_catalog_items ORDER BY item_type ASC, id ASC"
+      )
+      .all<{ item_type: string; name: string; unit_price: number }>(),
+    db
+      .prepare(
+        "SELECT bank_name, account_name, account_number, is_default FROM invoice_bank_accounts ORDER BY is_default DESC, id ASC"
+      )
+      .all<{
+        bank_name: string;
+        account_name: string;
+        account_number: string;
+        is_default: number;
+      }>(),
+    db
+      .prepare(
+        "SELECT invoice_type, year, last_seq FROM invoice_sequences ORDER BY invoice_type ASC, year ASC"
+      )
+      .all<{ invoice_type: string; year: number; last_seq: number }>(),
+    db
+      .prepare("SELECT * FROM invoices ORDER BY id ASC")
+      .all<Record<string, unknown>>(),
+    db
+      .prepare(
+        "SELECT invoice_id, sort_order, description, qty, duration, unit_price FROM invoice_items ORDER BY invoice_id ASC, sort_order ASC, id ASC"
+      )
+      .all<{
+        invoice_id: number;
+        sort_order: number;
+        description: string;
+        qty: number;
+        duration: number | null;
+        unit_price: number;
+      }>(),
+    db
+      .prepare(
+        "SELECT invoice_type, bill_to, total_amount, payload_json, created_by, updated_at FROM invoice_holds ORDER BY id ASC"
+      )
+      .all<{
+        invoice_type: string;
+        bill_to: string;
+        total_amount: number;
+        payload_json: string;
+        created_by: string | null;
+        updated_at: string | null;
+      }>(),
+  ]);
+
+  const settings: Record<string, string> = {};
+  for (const row of settingsRes.results) {
+    settings[row.key] = row.value;
+  }
+
+  const assets = assetsRes.results.map((row) => ({
+    asset_key: row.asset_key,
+    mime_type: row.mime_type,
+    data_base64: row.data_base64,
+  }));
+
+  const catalog_items = catalogRes.results.map((row) => ({
+    item_type: row.item_type,
+    name: row.name,
+    unit_price: Number(row.unit_price),
+  }));
+
+  const bank_accounts = banksRes.results.map((row) => ({
+    bank_name: row.bank_name,
+    account_name: row.account_name,
+    account_number: row.account_number,
+    is_default: Number(row.is_default) !== 0,
+  }));
+
+  const sequences = sequencesRes.results.map((row) => ({
+    invoice_type: row.invoice_type,
+    year: Number(row.year),
+    last_seq: Number(row.last_seq),
+  }));
+
+  const itemsByInvoiceId = new Map<
+    number,
+    Array<{
+      description: string;
+      qty: number;
+      duration: number | null;
+      unit_price: number;
+    }>
+  >();
+  for (const item of itemsRes.results) {
+    const invId = Number(item.invoice_id);
+    let list = itemsByInvoiceId.get(invId);
+    if (!list) {
+      list = [];
+      itemsByInvoiceId.set(invId, list);
+    }
+    list.push({
+      description: item.description,
+      qty: Number(item.qty),
+      duration:
+        item.duration === null || item.duration === undefined
+          ? null
+          : Number(item.duration),
+      unit_price: Number(item.unit_price),
+    });
+  }
+
+  const invoices = invoicesRes.results.map((row) => {
+    const id = Number(row.id);
+    return {
+      invoice_no: String(row.invoice_no ?? ""),
+      invoice_type: String(row.invoice_type ?? ""),
+      bill_to: String(row.bill_to ?? ""),
+      bill_to_contact:
+        row.bill_to_contact === null || row.bill_to_contact === undefined
+          ? null
+          : String(row.bill_to_contact),
+      issue_date: String(row.issue_date ?? ""),
+      payment_due: String(row.payment_due ?? ""),
+      check_in_date:
+        row.check_in_date === null || row.check_in_date === undefined
+          ? null
+          : String(row.check_in_date),
+      check_out_date:
+        row.check_out_date === null || row.check_out_date === undefined
+          ? null
+          : String(row.check_out_date),
+      event_date:
+        row.event_date === null || row.event_date === undefined
+          ? null
+          : String(row.event_date),
+      discount_type: String(row.discount_type ?? "none"),
+      discount_value: Number(row.discount_value ?? 0),
+      discount_amount: Number(row.discount_amount ?? 0),
+      tax_enabled: Number(row.tax_enabled ?? 0) !== 0,
+      tax_rate: Number(row.tax_rate ?? 0),
+      tax_amount: Number(row.tax_amount ?? 0),
+      subtotal: Number(row.subtotal ?? 0),
+      total_amount: Number(row.total_amount ?? 0),
+      down_payment: Number(row.down_payment ?? 0),
+      settlement_amount: Number(row.settlement_amount ?? 0),
+      balance_due: Number(row.balance_due ?? 0),
+      status: String(row.status ?? "unpaid"),
+      notes:
+        row.notes === null || row.notes === undefined ? null : String(row.notes),
+      bank_name: String(row.bank_name ?? DEFAULT_BANK_NAME),
+      bank_account_name: String(
+        row.bank_account_name ?? DEFAULT_BANK_ACCOUNT_NAME
+      ),
+      bank_account_number: String(
+        row.bank_account_number ?? DEFAULT_BANK_ACCOUNT_NUMBER
+      ),
+      payment_note: String(row.payment_note ?? DEFAULT_PAYMENT_NOTE),
+      issued_city: String(row.issued_city ?? DEFAULT_ISSUED_CITY),
+      signer_name: String(row.signer_name ?? DEFAULT_SIGNER_NAME),
+      signer_title: String(row.signer_title ?? DEFAULT_SIGNER_TITLE),
+      signature_mode: String(row.signature_mode ?? "digital"),
+      created_by:
+        row.created_by === null || row.created_by === undefined
+          ? null
+          : String(row.created_by),
+      created_at:
+        row.created_at === null || row.created_at === undefined
+          ? null
+          : String(row.created_at),
+      updated_at:
+        row.updated_at === null || row.updated_at === undefined
+          ? null
+          : String(row.updated_at),
+      items: itemsByInvoiceId.get(id) ?? [],
+    };
+  });
+
+  const holds = holdsRes.results.map((row) => ({
+    invoice_type: row.invoice_type,
+    bill_to: row.bill_to,
+    total_amount: Number(row.total_amount),
+    payload_json: row.payload_json,
+    created_by: row.created_by ?? null,
+    updated_at: row.updated_at ?? null,
+  }));
+
+  const snapshot: CloudBackupSnapshot = {
+    format: CLOUD_BACKUP_FORMAT,
+    version: CLOUD_BACKUP_VERSION,
+    exported_at: nowWita(),
+    exported_by: caller.username,
+    counts: {
+      settings: Object.keys(settings).length,
+      assets: assets.length,
+      catalog_items: catalog_items.length,
+      bank_accounts: bank_accounts.length,
+      sequences: sequences.length,
+      invoices: invoices.length,
+      holds: holds.length,
+    },
+    data: {
+      settings,
+      assets,
+      catalog_items,
+      bank_accounts,
+      sequences,
+      invoices,
+      holds,
+    },
+  };
+
+  return c.json(snapshot);
+});
 
 migrationRoutes.post("/import", async (c) => {
   const caller = c.get("user");

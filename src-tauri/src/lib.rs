@@ -137,6 +137,8 @@ pub fn run() {
             invoice_cloud_logout,
             get_local_invoice_migration_summary,
             migrate_local_invoices_to_cloud,
+            backup_invoice_cloud_dialog,
+            restore_invoice_cloud_dialog,
             get_invoice_cloud_settings,
             update_invoice_cloud_settings,
             upload_invoice_cloud_asset,
